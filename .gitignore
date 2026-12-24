@@ -1,5 +1,6 @@
 /src-tauri/target/
 /src-tauri/gen/
+/test_models/
 *.key
 *.key.pub
 node_modules/

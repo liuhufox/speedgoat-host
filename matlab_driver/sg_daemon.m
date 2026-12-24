@@ -128,7 +128,9 @@ while true
                     end
                     started=tic;active=true;r.status='running';
                 case 'stop_run'
-                    assertReady();
+                    if ~(realMode && strcmpi(statusNow(),'running'))
+                        assertReady();
+                    end
                     if strcmpi(statusNow(),'running')
                         [rpm,tail]=measure();
                         forced=isfield(q,'confirmed')&&islogical(q.confirmed)&&isscalar(q.confirmed)&&q.confirmed;

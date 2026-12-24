@@ -75,6 +75,7 @@ struct Round {
     stop: Option<Instant>,
     armed_stop: bool,
     bench: Option<Bench>,
+    mock_signals: Vec<String>,
     scope: Option<Scope>,
     latest: Point,
     points: Vec<Point>,
@@ -250,12 +251,21 @@ impl Host {
                             .start(start.duration_since(self.epoch).as_secs_f64())
                     }
                 }
+                let mock_signals: Vec<String> = q["signals"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 self.round = Some(Round {
                     dir: dir.clone(),
                     start,
                     stop: None,
                     armed_stop: false,
                     bench: mock.then(|| Bench::new(self.gains)),
+                    mock_signals,
                     scope,
                     latest: Point::default(),
                     points: vec![],
@@ -368,7 +378,42 @@ impl Host {
             .as_secs_f64();
         while r.stop.is_none() && (r.points.len() as f64) * 0.01 <= end {
             let pt = if let Some(b) = &mut r.bench {
-                let p = b.step();
+                let mut p = b.step();
+                if !r.mock_signals.is_empty() {
+                    let t = p.t;
+                    p.extra = r
+                        .mock_signals
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, sig)| {
+                            let low = sig.to_lowercase();
+                            let v = if low.contains("rpm_cmd") || low.contains("n_ref") {
+                                p.target
+                            } else if low.contains("rpm_fb") || low.contains("n_meas") {
+                                p.rpm.unwrap_or(0.0)
+                            } else if low.contains("torque") {
+                                p.torque
+                            } else if low.contains("power") {
+                                p.power
+                            } else if low.ends_with("ia") || low.contains("_ia") {
+                                p.phase[0]
+                            } else if low.ends_with("ib") || low.contains("_ib") {
+                                p.phase[1]
+                            } else if low.ends_with("ic") || low.contains("_ic") {
+                                p.phase[2]
+                            } else if low.contains("iq") {
+                                p.torque * 1.85
+                            } else if low.contains("id") {
+                                0.08 * (t * 12.0).sin()
+                            } else if low.contains("vec_sum") {
+                                3.9
+                            } else {
+                                (t * (2.5 + idx as f64 * 0.7)).sin() * (1.0 + p.torque * 0.3)
+                            };
+                            Some(v)
+                        })
+                        .collect();
+                }
                 if b.tick >= 1350 {
                     r.stop = Some(Instant::now())
                 }

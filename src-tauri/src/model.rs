@@ -94,13 +94,23 @@ pub fn scan(root: Option<&Path>) -> Vec<ModelItem> {
         if r.is_dir() {
             roots.push(r.to_path_buf());
         }
-    } else if let Some(home) = std::env::var_os("USERPROFILE") {
-        let desktop = Path::new(&home).join("Desktop");
-        if let Ok(entries) = fs::read_dir(&desktop) {
-            for entry in entries.flatten() {
-                let candidate = entry.path().join("10_Models/speedgoat");
-                if candidate.is_dir() {
-                    roots.push(candidate);
+    } else {
+        if let Ok(exe) = std::env::current_exe() {
+            for anc in exe.ancestors().take(5) {
+                let tm = anc.join("test_models");
+                if tm.is_dir() && !roots.contains(&tm) {
+                    roots.push(tm);
+                }
+            }
+        }
+        if let Some(home) = std::env::var_os("USERPROFILE") {
+            let desktop = Path::new(&home).join("Desktop");
+            if let Ok(entries) = fs::read_dir(&desktop) {
+                for entry in entries.flatten() {
+                    let candidate = entry.path().join("10_Models/speedgoat");
+                    if candidate.is_dir() && !roots.contains(&candidate) {
+                        roots.push(candidate);
+                    }
                 }
             }
         }
@@ -109,7 +119,16 @@ pub fn scan(root: Option<&Path>) -> Vec<ModelItem> {
     for r in roots {
         walk_slx(&r, &r, 0, &mut items);
     }
-    items.sort_by(|a, b| b.has_meta.cmp(&a.has_meta).then_with(|| a.label.cmp(&b.label)));
+    let mut seen = std::collections::HashSet::new();
+    items.retain(|it| seen.insert(it.path.to_lowercase()));
+    items.sort_by(|a, b| {
+        let a_demo = a.name.contains("host_demo");
+        let b_demo = b.name.contains("host_demo");
+        b_demo
+            .cmp(&a_demo)
+            .then_with(|| b.has_meta.cmp(&a.has_meta))
+            .then_with(|| a.label.cmp(&b.label))
+    });
     items
 }
 
