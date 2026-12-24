@@ -73,6 +73,7 @@ struct Round {
     dir: PathBuf,
     start: Instant,
     stop: Option<Instant>,
+    armed_stop: bool,
     bench: Option<Bench>,
     scope: Option<Scope>,
     latest: Point,
@@ -85,6 +86,7 @@ pub struct Host {
     meter: Option<Meter>,
     round: Option<Round>,
     gains: [f64; 2],
+    sim_params: std::collections::HashMap<usize, Vec<f64>>,
     pub busy: bool,
     last: Option<PathBuf>,
     notice: Option<String>,
@@ -97,6 +99,7 @@ impl Host {
             meter: None,
             round: None,
             gains: [1., 1.],
+            sim_params: std::collections::HashMap::new(),
             busy: false,
             last: None,
             notice: None,
@@ -134,19 +137,35 @@ impl Host {
             }
             "set_param" => {
                 if q["mock"] == true {
-                    let index = q["index"]
-                        .as_u64()
-                        .filter(|i| matches!(i, 1 | 2))
-                        .ok_or("未知参数")? as usize;
-                    let v = q["value"][0]
-                        .as_f64()
-                        .filter(|n| (0.0..=100.).contains(n))
-                        .ok_or("PI 范围 0 … 100")?;
-                    if let Some(b) = self.round.as_mut().and_then(|r| r.bench.as_mut()) {
-                        b.tune(index, v)?;
+                    let index = q["index"].as_u64().ok_or("缺少参数索引")? as usize;
+                    let vals: Vec<f64> = q["value"]
+                        .as_array()
+                        .ok_or("参数格式错误")?
+                        .iter()
+                        .map(|x| x.as_f64().filter(|n| n.is_finite()))
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or("参数包含无效数值")?;
+                    if vals.is_empty() {
+                        return Err("参数不能为空".into());
                     }
-                    self.gains[index - 1] = v;
-                    Ok(json!({"verified":true,"value":[self.gains[index-1]]}))
+                    self.sim_params.insert(index, vals.clone());
+                    let role = q["role"].as_str().unwrap_or("");
+                    if role == "pi_p" {
+                        let base = q["base"].as_f64().filter(|x| *x > 0.0).unwrap_or(1.0);
+                        let norm = (vals[0] / base).clamp(0.05, 20.0);
+                        if let Some(b) = self.round.as_mut().and_then(|r| r.bench.as_mut()) {
+                            let _ = b.tune(1, norm);
+                        }
+                        self.gains[0] = norm;
+                    } else if role == "pi_i" {
+                        let base = q["base"].as_f64().filter(|x| *x > 0.0).unwrap_or(1.0);
+                        let norm = (vals[0] / base).clamp(0.0, 20.0);
+                        if let Some(b) = self.round.as_mut().and_then(|r| r.bench.as_mut()) {
+                            let _ = b.tune(2, norm);
+                        }
+                        self.gains[1] = norm;
+                    }
+                    Ok(json!({"verified":true,"value":vals}))
                 } else {
                     self.rpc(cmd, q)
                 }
@@ -232,6 +251,7 @@ impl Host {
                     dir: dir.clone(),
                     start,
                     stop: None,
+                    armed_stop: false,
                     bench: mock.then(|| Bench::new(self.gains)),
                     scope,
                     latest: Point::default(),
@@ -243,21 +263,42 @@ impl Host {
             }
             "stop" => {
                 let confirmed = q["confirmed"] == true;
-                if let Some(r) = self.round.as_ref() {
-                    if r.stop.is_some() {
+                let arm = q["arm"] == true;
+                let cancel_arm = q["cancel_arm"] == true;
+                if self.round.is_some() {
+                    let (is_stopping, cur_rpm, cur_tail, is_bench) = {
+                        let r = self.round.as_ref().unwrap();
+                        (
+                            r.stop.is_some(),
+                            r.bench.as_ref().map(|b| b.rpm).or(r.latest.rpm),
+                            r.latest.tail,
+                            r.bench.is_some(),
+                        )
+                    };
+                    if is_stopping {
                         return Err("正在归档".into());
                     }
-                    if let Some(b) = &r.bench {
-                        guard(Some(b.rpm), false, confirmed)?
+                    if cancel_arm {
+                        self.round.as_mut().unwrap().armed_stop = false;
+                        return Ok(json!({"armed": false}));
+                    }
+                    if arm && guard(cur_rpm, cur_tail, false).is_err() {
+                        self.round.as_mut().unwrap().armed_stop = true;
+                        return Ok(json!({"armed": true}));
+                    }
+                    if is_bench {
+                        guard(cur_rpm, false, confirmed)?
                     } else {
                         self.rpc("stop_run", json!({"confirmed":confirmed}))?;
                     }
-                    self.round.as_mut().unwrap().stop = Some(Instant::now());
-                    Ok(json!(true))
+                    let r = self.round.as_mut().unwrap();
+                    r.armed_stop = false;
+                    r.stop = Some(Instant::now());
+                    Ok(json!({"stopped": true, "had_round": true}))
                 } else if self.bridge.is_some() {
                     self.rpc("stop_run", json!({"confirmed":confirmed}))?;
                     self.busy = false;
-                    Ok(json!(true))
+                    Ok(json!({"stopped": true, "had_round": false}))
                 } else {
                     Err("无运行中的批次".into())
                 }
@@ -356,7 +397,26 @@ impl Host {
                 p
             };
             next.push(pt.clone());
-            r.points.push(pt);
+            r.points.push(pt.clone());
+            if r.armed_stop && r.stop.is_none() && guard(pt.rpm, pt.tail, false).is_ok() {
+                if r.bench.is_some() {
+                    r.armed_stop = false;
+                    r.stop = Some(Instant::now());
+                    let _ = app.emit("armed_triggered", pt.rpm.unwrap_or(0.0));
+                } else if let Some(b) = &mut self.bridge {
+                    match b.call("stop_run", json!({"confirmed": false})) {
+                        Ok(_) => {
+                            r.armed_stop = false;
+                            r.stop = Some(Instant::now());
+                            let _ = app.emit("armed_triggered", pt.rpm.unwrap_or(0.0));
+                        }
+                        Err(e) => {
+                            // 保留 armed_stop 状态以便下一拍重试，并通知前端
+                            let _ = app.emit("fault", format!("预约停机下发失败，继续重试 · {e}"));
+                        }
+                    }
+                }
+            }
         }
         if !next.is_empty() {
             let _ = app.emit("samples", next);

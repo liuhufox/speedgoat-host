@@ -109,8 +109,8 @@ while true
                     if realMode
                         if ~isempty(rpmPath)
                             leaf=lower(regexp(rpmPath,'[^/]+$','match','once'));
-                            assert(~isempty(regexp(leaf,'(n_meas|speed|rpm|wm|we)','once')) && isempty(regexp(leaf,'(duty|abort|state|fault|enable|flag|reset)','once')), ...
-                                'Speed safety signal must be a valid speed/rpm channel');
+                            assert(~isempty(regexp(leaf,'(n_meas|speed_meas|rpm_meas|n_fb|speed_fb|speed_rpm)','once')) && isempty(regexp(leaf,'(ref|target|cmd|err|duty|abort|state|fault|enable|flag|reset)','once')), ...
+                                'Speed safety signal must be a measured mechanical rpm channel');
                             assert(isscalar(getsignal(tg,rpmPath)),'Speed must be scalar');
                         end
                         if ~isempty(tailPath),assert(isscalar(getsignal(tg,tailPath)),'Tail must be scalar');end
@@ -132,7 +132,7 @@ while true
                     if strcmpi(statusNow(),'running')
                         [rpm,tail]=measure();
                         forced=isfield(q,'confirmed')&&islogical(q.confirmed)&&isscalar(q.confirmed)&&q.confirmed;
-                        safe=(isscalar(rpm)&&isfinite(rpm)&&abs(rpm)<=30)||(isempty(rpmPath)&&isempty(rpm)&&tail);
+                        safe=(isscalar(rpm)&&isfinite(rpm)&&abs(rpm)<=100)||(isempty(rpmPath)&&isempty(rpm)&&tail);
                         assert(forced||safe,'STOP_LOCKED: CPLD active short circuit risk');
                         if realMode
                             stop(tg);

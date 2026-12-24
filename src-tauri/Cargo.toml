@@ -1,6 +1,6 @@
 [package]
 name = "speedgoat-host"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 authors = ["高晨皓"]
 default-run = "SpeedgoatHost"
@@ -21,6 +21,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serialport = { version = "4", default-features = false }
 chrono = "0.4"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [profile.release]
 opt-level = "s"

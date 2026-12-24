@@ -23,10 +23,10 @@ pub struct Point {
     pub qpc_s: Option<f64>,
 }
 pub fn guard(n: Option<f64>, tail: bool, confirmed: bool) -> Res<()> {
-    if confirmed || n.map(|v| v.is_finite() && v.abs() <= 30.).unwrap_or(tail) {
+    if confirmed || n.map(|v| v.is_finite() && v.abs() <= 100.).unwrap_or(tail) {
         Ok(())
     } else {
-        Err("STOP_LOCKED · CPLD 主动短路风险".into())
+        Err("STOP_LOCKED · 当前转速高于 100 rpm（CPLD 主动短路风险）".into())
     }
 }
 pub struct Bench {
@@ -192,10 +192,10 @@ pub fn replay_save(path: &Path, points: &[Point]) -> Res<()> {
 }
 #[test]
 fn interlock() {
-    for n in [-500., 500., 30.001, f64::NAN] {
+    for n in [-500., 500., 100.001, f64::NAN] {
         assert!(guard(Some(n), true, false).is_err())
     }
-    for n in [10., -30., 30.] {
+    for n in [10., -30., 99.9, 100., -100.] {
         guard(Some(n), false, false).unwrap()
     }
     assert!(guard(None, false, false).is_err());

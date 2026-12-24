@@ -9,128 +9,194 @@
 <script defer src="app.js"></script>
 </head>
 <body>
-<header>
-  <div class="brand">
-    <img src="mark.svg" alt="" width="32" height="32">
-    <div>
-      <strong>Speedgoat <span>上位机</span></strong>
+<!-- 顶部 44px 专业仪器工具栏 -->
+<header class="toolbar">
+  <div class="tb-group brand">
+    <img src="mark.svg" alt="" width="24" height="24">
+    <strong>Speedgoat <span>上位机</span></strong>
+  </div>
+  <div class="tb-sep"></div>
+  <div class="seg-mode" role="tablist" aria-label="运行模式">
+    <button id="real">TargetPC1</button>
+    <button id="mock" class="active">Simulator</button>
+  </div>
+  <div class="tb-model">
+    <select id="modelList" title="切换已扫描模型，或直接将 .slx 文件拖入窗口"></select>
+    <button id="open" class="tb-btn" title="选择本地 .slx 模型文件">Browse</button>
+  </div>
+  <div class="tb-sep"></div>
+  <div class="tb-group ctrl-bar">
+    <button id="connect" class="tb-btn" title="连接或断开 Speedgoat TargetPC1">Connect</button>
+    <div class="split-btn" id="buildWrap">
+      <button id="build" class="tb-btn" title="编译 .slx 模型并自动下载至 TargetPC1">Build</button>
+      <button id="buildMore" class="tb-btn caret" title="更多构建选项">▾</button>
+      <div id="buildMenu" class="pop-menu" hidden>
+        <button id="menuBuildDeploy">Build &amp; Load（编译并部署）</button>
+        <button id="menuLoadOnly">Load（仅加载已编译 .mldatx）</button>
+      </div>
+    </div>
+    <button id="start" class="tb-btn run-btn" title="启动实时实验">▶ Run</button>
+    <div class="split-btn">
+      <button id="stop" class="tb-btn stop-btn" disabled title="安全停机（≤100 rpm 立即停机，>100 rpm 一键预约自动停机）">■ Stop</button>
+      <button id="stopMore" class="tb-btn caret" disabled title="停机选项">▾</button>
+      <div id="stopMenu" class="pop-menu" hidden>
+        <button id="menuArmStop">预约安全停机（&lt;100 rpm 自动停）</button>
+        <button id="menuCancelArm" hidden>取消预约停机</button>
+        <button id="menuForceStop" class="danger-item">已断强电 · Force Stop</button>
+      </div>
     </div>
   </div>
-  <div class="switch" role="tablist" aria-label="运行模式">
-    <button id="real">真机 TargetPC1</button>
-    <button id="mock" class="active">离线模拟台架</button>
-  </div>
   <div class="grow"></div>
-  <div class="top-actions">
-    <button id="devices">采集设置</button>
-    <button id="updates">检查更新</button>
-    <button id="about" class="author-btn">作者</button>
+  <!-- 紧凑内联遥测数字条 -->
+  <div class="telemetry-strip" aria-label="实时遥测">
+    <div class="tel"><label>TIME</label><output id="elapsed">0.00</output><em>s</em></div>
+    <div class="tel c-mint"><label>SPEED</label><output id="n">—</output><em>rpm</em></div>
+    <div class="tel c-orange"><label>TORQUE</label><output id="tor">—</output><em>N·m</em></div>
+    <div class="tel c-blue"><label>POWER</label><output id="watts">—</output><em>W</em></div>
+  </div>
+  <div class="tb-sep"></div>
+  <div class="tb-group">
+    <button id="devices" class="tb-btn" title="配置 DYN-200 串口与 RTM2054 示波器">Devices</button>
+    <button id="updates" class="tb-btn" title="检查在线更新">Update</button>
+    <button id="about" class="tb-btn author-btn">作者</button>
   </div>
 </header>
 
-<main>
-  <aside>
-    <section id="target">
-      <div class="heading">
-        <b>实验模型</b>
-        <small id="link" class="badge">本地模拟</small>
+<!-- 全屏无缝分栏工作台 -->
+<div class="workbench" id="workbench">
+  <!-- 左侧：Model Explorer（子系统层级树 + 信号通道映射） -->
+  <aside class="pane pane-left" id="leftPane">
+    <div class="pane-head">
+      <div class="pane-tabs">
+        <button id="expTree" class="active">Model Tree</button>
+        <button id="expSignals">Signals <span id="sigCount">0</span></button>
       </div>
-      <div class="model-picker">
-        <select id="modelList" title="快速切换已扫描到的模型"></select>
-        <button id="open" title="浏览选择任意 .slx 模型">浏览</button>
+      <small id="modelTag" class="tag-pill">SIM</small>
+    </div>
+    <div class="pane-search">
+      <input id="treeSearch" type="search" placeholder="筛选子系统或信号..." autocomplete="off">
+    </div>
+    <div class="tree-body" id="treeBody"></div>
+    <!-- 真机安全信号映射折叠栏 -->
+    <div class="safety-bar" id="safetyBar" hidden>
+      <div class="safety-title">安全停机监测映射（≤ 100 rpm 放行）</div>
+      <div class="safety-row">
+        <label>Speed<select id="speed"></select></label>
+        <label>Tail<select id="tail"></select></label>
       </div>
-      <div id="modelMeta" class="meta-line">双三相 PMSM · 内置闭环仿真</div>
-      <details id="recipeBox" class="recipe-box" hidden>
-        <summary>init.m 实验配方参数</summary>
-        <div id="recipeGrid" class="recipe-grid"></div>
-      </details>
-      <div id="tools" hidden>
-        <div class="grid three">
-          <button id="connect">连接目标机</button>
-          <button id="build">编译模型</button>
-          <button id="load">下载应用</button>
-        </div>
-        <div class="grid">
-          <label>实测转速 · rpm<select id="speed"></select></label>
-          <label>停机尾段 · 1 有效<select id="tail"></select></label>
-        </div>
-      </div>
-      <div class="runbar">
-        <button id="start" class="primary">▶　启动实验</button>
-        <button id="stop" disabled>安全停机</button>
-      </div>
-    </section>
-
-    <section id="library">
-      <nav>
-        <button id="pins" class="active">★ 常用</button>
-        <button id="params">参数</button>
-        <button id="signals">信号</button>
-      </nav>
-      <input id="search" placeholder="搜索子系统、变量名、PI 或信号..." type="search" autocomplete="off">
-      <div id="presets" class="presets" hidden></div>
-      <div id="items"></div>
-      <div id="snap">
-        <button id="snapshot">+ 保存预设</button>
-        <button id="reset">恢复初值</button>
-      </div>
-    </section>
+    </div>
   </aside>
 
-  <article>
-    <div id="metrics">
-      <section class="metric-card"><small>实测转速 <em>rpm</em></small><output id="n">—</output></section>
-      <section class="metric-card"><small>轴端扭矩 <em>N·m</em></small><output id="tor">—</output></section>
-      <section class="metric-card"><small>机械功率 <em>W</em></small><output id="watts">—</output></section>
-      <section class="metric-card"><small>实验时间 <em>s</em></small><output id="elapsed">0.00</output></section>
-    </div>
+  <div class="splitter-v" id="splitV" title="拖动调整左侧宽度"></div>
 
-    <section class="scope">
-      <div class="heading">
-        <b><i id="lamp"></i>同步波形</b>
-        <small id="phase" class="phase-pill">待机</small>
-        <div class="grow"></div>
-        <div class="seg">
-          <button id="live" class="active">实时</button>
-          <button id="replay">回放</button>
+  <!-- 右侧主区：上（三子图同步堆叠示波器）+ 下（高密度在线调参表格） -->
+  <div class="right-col" id="rightCol">
+    <!-- 右上：三子图同步堆叠示波器 -->
+    <section class="pane pane-scope" id="scopePane">
+      <div class="pane-head">
+        <div class="scope-title">
+          <i id="lamp"></i>
+          <b>Oscilloscope</b>
+          <span id="phase" class="phase-pill">待机</span>
+          <span id="armBadge" class="arm-pill" hidden>⏳ 预约停机：待 &lt;100 rpm 自动停</span>
         </div>
-        <button id="browse">打开批次</button>
-      </div>
-      <div id="legend"></div>
-      <div id="plot"></div>
-      <div id="measure">
-        <button id="cursor">双游标</button>
-        <select id="measureSeries" title="选择游标统计通道"></select>
-        <span id="delta">拖选波形缩放，双击或点复位还原</span>
         <div class="grow"></div>
-        <button id="fit">复位视图</button>
+        <div class="seg-mini">
+          <button id="live" class="active">Live</button>
+          <button id="replay">Replay</button>
+        </div>
+        <button id="browse" class="mini-btn">打开批次</button>
+        <button id="cursor" class="mini-btn">双游标 A/B</button>
+        <button id="fit" class="mini-btn">Reset Zoom</button>
+      </div>
+
+      <div class="scope-stack" id="scopeStack">
+        <div class="sub-scope" data-pane="0">
+          <div class="sub-head"><span class="sub-name">CH1 · Speed [rpm]</span><div class="sub-legend" id="leg0"></div></div>
+          <div class="sub-plot" id="plot0"></div>
+        </div>
+        <div class="sub-scope" data-pane="1">
+          <div class="sub-head"><span class="sub-name">CH2 · Currents / BIO Signals [A]</span><div class="sub-legend" id="leg1"></div></div>
+          <div class="sub-plot" id="plot1"></div>
+        </div>
+        <div class="sub-scope" data-pane="2">
+          <div class="sub-head"><span class="sub-name">CH3 · Torque &amp; Power [N·m / W]</span><div class="sub-legend" id="leg2"></div></div>
+          <div class="sub-plot" id="plot2"></div>
+        </div>
+      </div>
+
+      <div class="measure-bar">
+        <label>测量通道<select id="measureSeries"></select></label>
+        <span id="delta">拖选任意子图同步缩放 X 轴，双击复位；开启「双游标 A/B」点击两点查看 Δt / Mean / RMS / Pk-Pk</span>
       </div>
     </section>
 
-    <section id="bottom">
-      <div class="heading">
-        <b>采集与归档链路</b>
-        <div class="grow"></div>
-        <button id="folder">归档位置</button>
-        <button id="retry" hidden>重试导出</button>
-      </div>
-      <div class="links">
-        <span><i class="dot-dyn"></i>DYN-200 <small id="dyn">模拟 · 100 Hz</small></span>
-        <span><i class="dot-rtm"></i>RTM2054 <small id="rtm">模拟 · CH2/3/4</small></span>
-        <span><i class="dot-slrt"></i>SLRT <small id="slrt">离线模拟</small></span>
-      </div>
-      <div id="log" role="status">待机</div>
-    </section>
-  </article>
-</main>
+    <div class="splitter-h" id="splitH" title="拖动调整示波器与调参表高度"></div>
 
+    <!-- 右下：高密度在线调参表格 -->
+    <section class="pane pane-table" id="tablePane">
+      <div class="pane-head">
+        <div class="pane-tabs">
+          <button id="tabPinned" class="active">★ Pinned <span id="pinCount">0</span></button>
+          <button id="tabAll">All Params <span id="paramCount">0</span></button>
+          <button id="tabRecipe">init.m Recipe</button>
+        </div>
+        <input id="paramSearch" class="inline-search" type="search" placeholder="搜索参数名、子系统路径、PI 或数组..." autocomplete="off">
+        <div id="presets" class="presets"></div>
+        <div class="grow"></div>
+        <button id="readPinned" class="mini-btn" hidden>回读全部</button>
+        <button id="snapshot" class="mini-btn">+ 保存预设</button>
+        <button id="reset" class="mini-btn">恢复初值</button>
+      </div>
+      <div class="grid-wrap" id="tableWrap">
+        <table class="param-table" id="paramTable">
+          <thead>
+            <tr>
+              <th class="col-star">★</th>
+              <th class="col-path">子系统 / 模块路径</th>
+              <th class="col-name">参数名</th>
+              <th class="col-dim">维度</th>
+              <th class="col-def">初值 (.slx/init)</th>
+              <th class="col-val">当前值 / 在线编辑（回车立即写入）</th>
+              <th class="col-act">状态</th>
+            </tr>
+          </thead>
+          <tbody id="paramBody"></tbody>
+        </table>
+        <div id="recipeBody" class="recipe-table-wrap" hidden></div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<!-- 底部 26px 极细状态栏 -->
+<footer class="statusbar">
+  <div id="log" role="status">就绪 · 可直接拖入 .slx 模型文件，或点击 ▶ Run 启动模拟台架</div>
+  <div class="sb-right">
+    <span class="sb-item"><i class="dot-dyn"></i>DYN-200: <b id="dyn">Sim 100Hz</b></span>
+    <span class="sb-item"><i class="dot-rtm"></i>RTM2054: <b id="rtm">Sim CH2/3/4</b></span>
+    <span class="sb-item"><i class="dot-slrt"></i>SLRT: <b id="slrt">Simulator</b></span>
+    <button id="folder" class="sb-btn">归档目录</button>
+    <button id="retry" class="sb-btn err-btn" hidden>重试导出</button>
+  </div>
+</footer>
+
+<!-- 拖放 .slx 全屏遮罩 -->
+<div id="dropOverlay" class="drop-overlay" hidden>
+  <div class="drop-box">
+    <strong>释放鼠标加载 Simulink 模型 (.slx)</strong>
+    <span>自动解析子系统树、全量 BIO 信号、PT 可调参数与 .slx / init.m 真实初值</span>
+  </div>
+</div>
+
+<!-- 弹窗：作者 -->
 <dialog id="author">
   <button class="x" aria-label="关闭">×</button>
   <div class="author-head">
-    <img src="mark.svg" alt="" width="40" height="40">
+    <img src="mark.svg" alt="" width="38" height="38">
     <div>
       <h2>Speedgoat 上位机</h2>
-      <small>v0.1.0 · 半实物电机实验台架总控系统</small>
+      <small>v0.2.0 · 半实物电机实验台架工作台</small>
     </div>
   </div>
   <dl>
@@ -140,16 +206,19 @@
   </dl>
 </dialog>
 
+<!-- 弹窗：高速强制急停二次确认 -->
 <dialog id="confirmStop">
-  <h2 class="danger">高速停机保护已锁定</h2>
-  <p>13 板 CPLD 采用互补输出。直接停止目标机会拉低 PWM 输入，触发桥臂主动短路制动与过流风险。请等待电机自动减速停稳，或在紧急情况下直接断开 380 V 交流与直流母线强电。</p>
+  <h2 class="danger">高速强制停机确认</h2>
+  <p>当前转速高于 100 rpm。13 板 CPLD 为互补输出，直接停波将导致桥臂主动短路过流。常规实验建议使用「预约安全停机（&lt;100 rpm 自动停）」。</p>
   <label class="agree"><input type="checkbox" id="isolated">我已确认断开 380 V 交流与直流母线强电，确认强制停止目标机</label>
   <div class="actions">
     <button class="x">取消</button>
-    <button class="red" id="force" disabled>强制停止</button>
+    <button id="armFromDlg" class="tb-btn">改为预约 &lt;100 rpm 停机</button>
+    <button class="red" id="force" disabled>Force Stop</button>
   </div>
 </dialog>
 
+<!-- 弹窗：外设采集设置 -->
 <dialog id="device" class="wide-dialog">
   <button class="x" aria-label="关闭">×</button>
   <h2>外设采集设置</h2>
@@ -157,23 +226,22 @@
     <h3>DYN-200 转矩仪 · 被动只读 8N1</h3>
     <button id="refreshPorts" class="mini-btn">刷新串口</button>
   </div>
-  <div class="grid three">
+  <div class="dlg-grid three">
     <label>串口<select id="port"></select></label>
     <label>波特率<select id="baud"></select></label>
     <label>帧模式<select id="mode"></select></label>
   </div>
-  <div class="grid">
+  <div class="dlg-grid">
     <label>扭矩小数位<select id="td"></select></label>
     <label>转速小数位<select id="sd"></select></label>
   </div>
-
   <div class="subhead">
     <h3>R&amp;S RTM2054 示波器 · Raw TCP 5025</h3>
-    <small id="trigHint">闲置触发通道：CH1 (15 V)</small>
+    <small id="trigHint">闲置触发源：CH1 (15 V)</small>
   </div>
-  <div class="grid">
+  <div class="dlg-grid">
     <label>示波器地址 (IP:Port)<input id="scopeAddr" value="192.168.8.2:5025" spellcheck="false"></label>
-    <label class="agree inline-agree"><input type="checkbox" id="autoScope">启用自动跟随（静止测零 · 启动 *TRG · 停机读回）</label>
+    <label class="agree inline-agree"><input type="checkbox" id="autoScope">启用自动跟随（测零 · *TRG · 读回）</label>
   </div>
   <div class="ch-grid">
     <div class="ch-cell"><label><input type="checkbox" id="en1"> CH1</label><select id="ch1"></select></div>
@@ -181,18 +249,20 @@
     <div class="ch-cell"><label><input type="checkbox" id="en3" checked> CH3</label><select id="ch3"></select></div>
     <div class="ch-cell"><label><input type="checkbox" id="en4" checked> CH4</label><select id="ch4"></select></div>
   </div>
-  <p class="note-sm">启用 1–3 个通道（默认 CH2/3/4，DC 1 MΩ DCL、20 MHz 带宽、2.5 A/div），自动留出 1 个未启用通道作为 15 V 永不自触发源。离线模拟模式不会操作真实硬件。</p>
+  <p class="note-sm">启用 1–3 个通道（默认 CH2/3/4，强制 DCL 1 MΩ、20 MHz 带宽、2.5 A/div），自动留出 1 个未启用通道作为 15 V 触发源。</p>
   <div class="actions"><button class="x">取消</button><button id="apply" class="primary">应用配置</button></div>
 </dialog>
 
+<!-- 弹窗：保存参数预设 -->
 <dialog id="presetDialog">
   <button class="x" aria-label="关闭">×</button>
   <h2>保存参数预设</h2>
-  <p>将当前全部「★ 常用」钉选参数的值保存为命名预设，方便一键切换对比。</p>
-  <label>预设名称<input id="presetName" placeholder="例如：M2_LESO 或 速度环高增益" autocomplete="off"></label>
+  <p>将当前全部「★ Pinned」常用参数的值保存为命名预设，方便一键切换对比。</p>
+  <label>预设名称<input id="presetName" placeholder="例如：M2_LESO 或 高增益速度环" autocomplete="off"></label>
   <div class="actions"><button class="x">取消</button><button id="savePresetOk" class="primary">保存</button></div>
 </dialog>
 
+<!-- 弹窗：在线更新 -->
 <dialog id="update">
   <button class="x" aria-label="关闭">×</button>
   <small>发现新版本</small>
@@ -202,6 +272,7 @@
   <div class="actions"><button class="x">稍后</button><button class="primary" id="install">立即更新并重启</button></div>
 </dialog>
 
+<!-- 弹窗：通用确认 -->
 <dialog id="action">
   <h2 id="title"></h2>
   <p id="description"></p>

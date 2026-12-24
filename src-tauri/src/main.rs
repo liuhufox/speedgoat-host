@@ -45,7 +45,12 @@ fn preview() -> Vec<mock_bench::Point> {
 #[tauri::command]
 fn ready(window: tauri::WebviewWindow) -> Res<Value> {
     trace("ready".into());
-    let smoke = std::env::args().any(|s| s == "--smoke-test");
+    let args: Vec<String> = std::env::args().collect();
+    let smoke = args.iter().any(|s| s == "--smoke-test");
+    let preview_model = args
+        .windows(2)
+        .find(|w| w[0] == "--preview-model")
+        .map(|w| w[1].clone());
     if smoke {
         let app = window.app_handle().clone();
         std::thread::spawn(move || {
@@ -55,7 +60,7 @@ fn ready(window: tauri::WebviewWindow) -> Res<Value> {
     } else {
         window.show().map_err(|e| e.to_string())?
     }
-    Ok(json!({"smoke":smoke}))
+    Ok(json!({"smoke": smoke, "preview_model": preview_model}))
 }
 #[tauri::command]
 async fn control(
@@ -106,14 +111,42 @@ fn main() {
             engine::start(shared, app.handle().clone());
             Ok(())
         })
-        .on_window_event(|win, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|win, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
                 let state = win.state::<engine::Shared>();
                 if state.try_lock().map(|s| s.busy).unwrap_or(true) {
                     api.prevent_close();
                     let _ = win.emit("fault", "运行或归档中，已阻止关闭");
                 }
             }
+            tauri::WindowEvent::DragDrop(ev) => match ev {
+                tauri::DragDropEvent::Enter { .. } | tauri::DragDropEvent::Over { .. } => {
+                    let _ = win.emit("drag-state", true);
+                }
+                tauri::DragDropEvent::Leave => {
+                    let _ = win.emit("drag-state", false);
+                }
+                tauri::DragDropEvent::Drop { paths, .. } => {
+                    let _ = win.emit("drag-state", false);
+                    for p in paths {
+                        if p.extension()
+                            .and_then(|s| s.to_str())
+                            .is_some_and(|e| e.eq_ignore_ascii_case("slx"))
+                        {
+                            let _ = win.emit("file-drop", p.to_string_lossy().to_string());
+                            break;
+                        } else if p.is_dir() {
+                            let found = model::scan(Some(p));
+                            if let Some(first) = found.first() {
+                                let _ = win.emit("file-drop", first.path.clone());
+                                break;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
         })
         .run(tauri::generate_context!())
         .expect("启动失败")
