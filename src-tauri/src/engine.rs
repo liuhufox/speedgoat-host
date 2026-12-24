@@ -112,8 +112,8 @@ impl Host {
         if !q.is_object() {
             return Err("请求格式错误".into());
         }
-        if self.busy && !matches!(cmd, "stop" | "set_param" | "get_params" | "status" | "disconnect") {
-            return Err("运行或归档中".into());
+        if self.busy && !matches!(cmd, "stop" | "set_param" | "get_params" | "status") {
+            return Err("运行或归档中，禁止执行该操作".into());
         }
         match cmd {
             "connect" => {
@@ -123,6 +123,9 @@ impl Host {
                 self.rpc("status", q)
             }
             "disconnect" => {
+                if self.busy || self.round.is_some() {
+                    return Err("运行或归档期间禁止断开连接，请先安全停机".into());
+                }
                 if let Some(b) = &mut self.bridge {
                     let _ = b.shutdown();
                 }
@@ -398,21 +401,23 @@ impl Host {
             };
             next.push(pt.clone());
             r.points.push(pt.clone());
-            if r.armed_stop && r.stop.is_none() && guard(pt.rpm, pt.tail, false).is_ok() {
-                if r.bench.is_some() {
-                    r.armed_stop = false;
-                    r.stop = Some(Instant::now());
-                    let _ = app.emit("armed_triggered", pt.rpm.unwrap_or(0.0));
-                } else if let Some(b) = &mut self.bridge {
-                    match b.call("stop_run", json!({"confirmed": false})) {
-                        Ok(_) => {
-                            r.armed_stop = false;
-                            r.stop = Some(Instant::now());
-                            let _ = app.emit("armed_triggered", pt.rpm.unwrap_or(0.0));
-                        }
-                        Err(e) => {
-                            // 保留 armed_stop 状态以便下一拍重试，并通知前端
-                            let _ = app.emit("fault", format!("预约停机下发失败，继续重试 · {e}"));
+            if r.armed_stop && r.stop.is_none() {
+                if let Some(rpm_val) = pt.rpm.filter(|v| v.is_finite() && v.abs() <= 100.) {
+                    if r.bench.is_some() {
+                        r.armed_stop = false;
+                        r.stop = Some(Instant::now());
+                        let _ = app.emit("armed_triggered", rpm_val);
+                    } else if let Some(b) = &mut self.bridge {
+                        match b.call("stop_run", json!({"confirmed": false})) {
+                            Ok(_) => {
+                                r.armed_stop = false;
+                                r.stop = Some(Instant::now());
+                                let _ = app.emit("armed_triggered", rpm_val);
+                            }
+                            Err(e) => {
+                                // 保留 armed_stop 状态以便下一拍重试，并通知前端
+                                let _ = app.emit("fault", format!("预约停机下发失败，继续重试 · {e}"));
+                            }
                         }
                     }
                 }

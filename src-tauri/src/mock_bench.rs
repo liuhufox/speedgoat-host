@@ -22,11 +22,11 @@ pub struct Point {
     pub extra: Vec<Option<f64>>,
     pub qpc_s: Option<f64>,
 }
-pub fn guard(n: Option<f64>, tail: bool, confirmed: bool) -> Res<()> {
-    if confirmed || n.map(|v| v.is_finite() && v.abs() <= 100.).unwrap_or(tail) {
+pub fn guard(n: Option<f64>, _tail: bool, confirmed: bool) -> Res<()> {
+    if confirmed || n.is_some_and(|v| v.is_finite() && v.abs() <= 100.) {
         Ok(())
     } else {
-        Err("STOP_LOCKED · 当前转速高于 100 rpm（CPLD 主动短路风险）".into())
+        Err("STOP_LOCKED · 当前转速高于 100 rpm 或未映射实测转速（CPLD 主动短路风险）".into())
     }
 }
 pub struct Bench {
@@ -199,7 +199,7 @@ fn interlock() {
         guard(Some(n), false, false).unwrap()
     }
     assert!(guard(None, false, false).is_err());
-    guard(None, true, false).unwrap();
+    assert!(guard(None, true, false).is_err());
     guard(Some(500.), false, true).unwrap()
 }
 #[test]

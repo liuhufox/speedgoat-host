@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Speedgoat 上位机</title>
@@ -9,183 +9,379 @@
 <script defer src="app.js"></script>
 </head>
 <body>
-<!-- 顶部 44px 专业仪器工具栏 -->
-<header class="toolbar">
-  <div class="tb-group brand">
-    <img src="mark.svg" alt="" width="24" height="24">
-    <strong>Speedgoat <span>上位机</span></strong>
-  </div>
-  <div class="tb-sep"></div>
-  <div class="seg-mode" role="tablist" aria-label="运行模式">
-    <button id="real">TargetPC1</button>
-    <button id="mock" class="active">Simulator</button>
-  </div>
-  <div class="tb-model">
-    <select id="modelList" title="切换已扫描模型，或直接将 .slx 文件拖入窗口"></select>
-    <button id="open" class="tb-btn" title="选择本地 .slx 模型文件">Browse</button>
-  </div>
-  <div class="tb-sep"></div>
-  <div class="tb-group ctrl-bar">
-    <button id="connect" class="tb-btn" title="连接或断开 Speedgoat TargetPC1">Connect</button>
-    <div class="split-btn" id="buildWrap">
-      <button id="build" class="tb-btn" title="编译 .slx 模型并自动下载至 TargetPC1">Build</button>
-      <button id="buildMore" class="tb-btn caret" title="更多构建选项">▾</button>
-      <div id="buildMenu" class="pop-menu" hidden>
-        <button id="menuBuildDeploy">Build &amp; Load（编译并部署）</button>
-        <button id="menuLoadOnly">Load（仅加载已编译 .mldatx）</button>
-      </div>
+<!-- ========== 顶部两层式工业 Ribbon Toolstrip（dSPACE ControlDesk / slrtExplorer 风格） ========== -->
+<header class="ribbon-shell">
+  <!-- 上层 28px：Ribbon 页签栏 + 全局快捷项 -->
+  <div class="ribbon-tabs-bar">
+    <div class="app-brand">
+      <img src="mark.svg" alt="" width="18" height="18">
+      <strong>Speedgoat 上位机</strong>
     </div>
-    <button id="start" class="tb-btn run-btn" title="启动实时实验">▶ Run</button>
-    <div class="split-btn">
-      <button id="stop" class="tb-btn stop-btn" disabled title="安全停机（≤100 rpm 立即停机，>100 rpm 一键预约自动停机）">■ Stop</button>
-      <button id="stopMore" class="tb-btn caret" disabled title="停机选项">▾</button>
-      <div id="stopMenu" class="pop-menu" hidden>
-        <button id="menuArmStop">预约安全停机（&lt;100 rpm 自动停）</button>
-        <button id="menuCancelArm" hidden>取消预约停机</button>
-        <button id="menuForceStop" class="danger-item">已断强电 · Force Stop</button>
-      </div>
+    <nav class="ribbon-tabs" role="tablist">
+      <button class="rtab active" data-rtab="home">HOME</button>
+      <button class="rtab" data-rtab="inst">INSTRUMENTATION</button>
+      <button class="rtab" data-rtab="daq">DAQ &amp; HARDWARE</button>
+      <button class="rtab" data-rtab="view">VIEW</button>
+    </nav>
+    <div class="grow"></div>
+    <div class="quick-bar">
+      <button id="themeToggle" class="qbtn" title="切换 Engineering Dark / ControlDesk Classic Light 主题">☀ Light Theme</button>
+      <button id="updates" class="qbtn" title="检查 GitHub Releases 在线更新">Update</button>
+      <button id="about" class="qbtn author-qbtn">作者</button>
     </div>
   </div>
-  <div class="grow"></div>
-  <!-- 紧凑内联遥测数字条 -->
-  <div class="telemetry-strip" aria-label="实时遥测">
-    <div class="tel"><label>TIME</label><output id="elapsed">0.00</output><em>s</em></div>
-    <div class="tel c-mint"><label>SPEED</label><output id="n">—</output><em>rpm</em></div>
-    <div class="tel c-orange"><label>TORQUE</label><output id="tor">—</output><em>N·m</em></div>
-    <div class="tel c-blue"><label>POWER</label><output id="watts">—</output><em>W</em></div>
-  </div>
-  <div class="tb-sep"></div>
-  <div class="tb-group">
-    <button id="devices" class="tb-btn" title="配置 DYN-200 串口与 RTM2054 示波器">Devices</button>
-    <button id="updates" class="tb-btn" title="检查在线更新">Update</button>
-    <button id="about" class="tb-btn author-btn">作者</button>
+
+  <!-- 下层 68px：Toolstrip 功能区面板 -->
+  <div class="ribbon-body">
+    <!-- HOME Tab -->
+    <div class="ribbon-page" id="rpage-home">
+      <div class="r-group">
+        <div class="r-controls">
+          <div class="r-stack">
+            <label class="r-field">
+              <span>Platform</span>
+              <select id="platformMode">
+                <option value="mock" selected>HIL Simulator (Offline)</option>
+                <option value="real">TargetPC1 (192.168.7.1)</option>
+              </select>
+            </label>
+            <div class="r-mini-status">
+              <i id="connDot" class="led"></i><span id="connText">Simulator Ready</span>
+            </div>
+          </div>
+          <button id="connect" class="r-big" title="连接或断开 Speedgoat TargetPC1">
+            <svg viewBox="0 0 24 24"><path d="M12 2v5m-4-3v3m8-3v3M7 7h10v4a5 5 0 0 1-10 0V7zm5 9v6"/></svg>
+            <span id="connectLabel">Connect</span>
+          </button>
+        </div>
+        <div class="r-label">TARGET</div>
+      </div>
+
+      <div class="r-group">
+        <div class="r-controls">
+          <button id="open" class="r-big" title="打开本地 .slx 模型（也支持直接拖入窗口）">
+            <svg viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z"/></svg>
+            <span>Open .slx</span>
+          </button>
+          <div class="r-stack r-app-stack">
+            <label class="r-field">
+              <span>Model</span>
+              <select id="modelList" title="切换已扫描模型，或将 .slx 文件拖入窗口"></select>
+            </label>
+            <div class="r-mini-status"><span id="appMetaText">Built-in PMSM · 2 Params</span></div>
+          </div>
+          <div class="r-split">
+            <button id="build" class="r-big" title="编译 .slx 模型并自动下载至 TargetPC1">
+              <svg viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3zm0 9l8-4.5M12 12v9M12 12L4 7.5"/></svg>
+              <span>Build &amp; Load</span>
+            </button>
+            <button id="buildMore" class="r-caret" title="更多构建选项">▾</button>
+            <div id="buildMenu" class="pop-menu" hidden>
+              <button id="menuBuildDeploy">Build &amp; Load（编译并部署）</button>
+              <button id="menuLoadOnly">Load（仅加载已编译 .mldatx）</button>
+            </div>
+          </div>
+        </div>
+        <div class="r-label">APPLICATION</div>
+      </div>
+
+      <div class="r-group">
+        <div class="r-controls">
+          <button id="start" class="r-big r-start" title="启动实时实验与多源采集">
+            <svg viewBox="0 0 24 24"><polygon points="6,4 20,12 6,20" fill="currentColor" stroke="none"/></svg>
+            <span>Start</span>
+          </button>
+          <div class="r-split">
+            <button id="stop" class="r-big r-stop" disabled title="安全停机（≤100 rpm 立即停机，>100 rpm 一键预约自动停机）">
+              <svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor" stroke="none"/></svg>
+              <span id="stopLabel">Stop</span>
+            </button>
+            <button id="stopMore" class="r-caret" disabled title="停机与急停选项">▾</button>
+            <div id="stopMenu" class="pop-menu" hidden>
+              <button id="menuArmStop">预约安全停机（≤100 rpm 自动停）</button>
+              <button id="menuCancelArm" hidden>取消预约停机</button>
+              <button id="menuForceStop" class="danger-item">已断强电 · Force Stop</button>
+            </div>
+          </div>
+        </div>
+        <div class="r-label">EXECUTION</div>
+      </div>
+
+      <div class="r-group">
+        <div class="r-controls">
+          <div class="r-stack">
+            <div class="r-seg">
+              <button id="live" class="active">Live</button>
+              <button id="replay">Replay</button>
+            </div>
+            <div class="r-mini-btns">
+              <button id="browse" class="r-sm">Open Run</button>
+              <button id="folder" class="r-sm">Archive Dir</button>
+            </div>
+          </div>
+          <button id="cursor" class="r-big" title="开启贯穿三子图的 A/B 双游标测量（Δt / Mean / RMS / Pk-Pk）">
+            <svg viewBox="0 0 24 24"><path d="M7 3v18M17 3v18M7 12h10M4 12h1M19 12h1"/></svg>
+            <span>Cursors</span>
+          </button>
+          <button id="fit" class="r-big" title="复位全部示波器时间与幅值视图">
+            <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+            <span>Fit View</span>
+          </button>
+        </div>
+        <div class="r-label">MEASUREMENT &amp; ANALYZE</div>
+      </div>
+
+      <div class="r-group r-group-last">
+        <div class="r-controls">
+          <button id="devices" class="r-big" title="配置 DYN-200 转矩仪串口与 RTM2054 示波器">
+            <svg viewBox="0 0 24 24"><path d="M4 6h16v10H4zM8 20h8M12 16v4M7 11l3-3 3 5 2-2 2 1"/></svg>
+            <span>DAQ Setup</span>
+          </button>
+        </div>
+        <div class="r-label">INSTRUMENTS</div>
+      </div>
+    </div>
+
+    <!-- INSTRUMENTATION Tab -->
+    <div class="ribbon-page" id="rpage-inst" hidden>
+      <div class="r-group">
+        <div class="r-controls">
+          <button id="btnToggleGauge" class="r-big active">
+            <svg viewBox="0 0 24 24"><path d="M12 20a8 8 0 1 1 8-8M12 12l4-4"/></svg>
+            <span>Gauge Panel</span>
+          </button>
+          <button id="btnClearSigs" class="r-big">
+            <svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2m-9 4v8m4-8v8m4-8v8M5 6l1 14h12l1-14"/></svg>
+            <span>Clear Plots</span>
+          </button>
+        </div>
+        <div class="r-label">LAYOUT &amp; PLOTTER</div>
+      </div>
+      <div class="r-group r-group-last">
+        <div class="r-controls">
+          <div class="r-tip">提示：可从左侧 <b>Variable Browser</b> 直接按住任意信号，拖放到右侧任意 <b>Time Plotter</b> 子图框中自动绑定波形；拖放参数到底部表格即可钉选标定。</div>
+        </div>
+        <div class="r-label">DRAG &amp; DROP WORKFLOW</div>
+      </div>
+    </div>
+
+    <!-- DAQ & HARDWARE Tab -->
+    <div class="ribbon-page" id="rpage-daq" hidden>
+      <div class="r-group">
+        <div class="r-controls">
+          <button id="devices2" class="r-big">
+            <svg viewBox="0 0 24 24"><path d="M4 7h16v10H4zM8 12h8M12 9v6"/></svg>
+            <span>DYN-200 / RTM</span>
+          </button>
+          <div class="r-stack">
+            <div class="r-mini-status">DYN-200: <b id="daqDynInfo">Sim 100 Hz (Passive 8N1)</b></div>
+            <div class="r-mini-status">RTM2054: <b id="daqRtmInfo">192.168.8.2:5025 · CH2/3/4 DCL</b></div>
+          </div>
+        </div>
+        <div class="r-label">SYNCHRONIZED PERIPHERALS</div>
+      </div>
+      <div class="r-group r-group-last">
+        <div class="r-controls">
+          <div class="r-stack">
+            <label class="r-field"><span>Speed Safety</span><select id="speed"></select></label>
+            <label class="r-field"><span>Tail Signal</span><select id="tail"></select></label>
+          </div>
+        </div>
+        <div class="r-label">SAFETY INTERLOCK (≤100 RPM)</div>
+      </div>
+    </div>
+
+    <!-- VIEW Tab -->
+    <div class="ribbon-page" id="rpage-view" hidden>
+      <div class="r-group r-group-last">
+        <div class="r-controls">
+          <button id="btnDark" class="r-big active"><svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg><span>Dark (R2024b)</span></button>
+          <button id="btnLight" class="r-big"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9l2.1 2.1m10 10 2.1 2.1M19.1 4.9 17 7m-10 10-2.1 2.1"/></svg><span>Classic Light</span></button>
+        </div>
+        <div class="r-label">APPEARANCE</div>
+      </div>
+    </div>
   </div>
 </header>
 
-<!-- 全屏无缝分栏工作台 -->
+<!-- ========== 全屏停靠式 IDE 工作区 ========== -->
 <div class="workbench" id="workbench">
-  <!-- 左侧：Model Explorer（子系统层级树 + 信号通道映射） -->
-  <aside class="pane pane-left" id="leftPane">
-    <div class="pane-head">
-      <div class="pane-tabs">
-        <button id="expTree" class="active">Model Tree</button>
-        <button id="expSignals">Signals <span id="sigCount">0</span></button>
+  <!-- 左侧：上（Platforms & Devices）+ 下（Variable Browser 层级树） -->
+  <aside class="dock-left" id="leftPane">
+    <section class="dock-box platform-box">
+      <div class="dock-title">
+        <span>Platforms &amp; Devices</span>
+        <span id="modelTag" class="badge-blue">SIM</span>
       </div>
-      <small id="modelTag" class="tag-pill">SIM</small>
-    </div>
-    <div class="pane-search">
-      <input id="treeSearch" type="search" placeholder="筛选子系统或信号..." autocomplete="off">
-    </div>
-    <div class="tree-body" id="treeBody"></div>
-    <!-- 真机安全信号映射折叠栏 -->
-    <div class="safety-bar" id="safetyBar" hidden>
-      <div class="safety-title">安全停机监测映射（≤ 100 rpm 放行）</div>
-      <div class="safety-row">
-        <label>Speed<select id="speed"></select></label>
-        <label>Tail<select id="tail"></select></label>
+      <div class="plat-list">
+        <div class="plat-row"><i id="ledTarget" class="led on"></i><span class="plat-name">Speedgoat TargetPC1</span><small id="slrt">Simulator</small></div>
+        <div class="plat-row"><i id="ledDyn" class="led on"></i><span class="plat-name">DYN-200 Torque</span><small id="dyn">Sim 100Hz</small></div>
+        <div class="plat-row"><i id="ledRtm" class="led on"></i><span class="plat-name">R&amp;S RTM2054</span><small id="rtm">Sim CH2/3/4</small></div>
       </div>
-    </div>
+    </section>
+
+    <section class="dock-box var-box">
+      <div class="dock-title">
+        <span>Variable Browser</span>
+        <div class="mini-tabs">
+          <button id="expTree" class="active">Tree</button>
+          <button id="expSignals">Signals (<span id="sigCount">0</span>)</button>
+        </div>
+      </div>
+      <div class="box-search">
+        <input id="treeSearch" type="search" placeholder="筛选子系统或拖拽信号到示波器..." autocomplete="off">
+      </div>
+      <div class="tree-body" id="treeBody"></div>
+    </section>
   </aside>
 
   <div class="splitter-v" id="splitV" title="拖动调整左侧宽度"></div>
 
-  <!-- 右侧主区：上（三子图同步堆叠示波器）+ 下（高密度在线调参表格） -->
-  <div class="right-col" id="rightCol">
-    <!-- 右上：三子图同步堆叠示波器 -->
-    <section class="pane pane-scope" id="scopePane">
-      <div class="pane-head">
-        <div class="scope-title">
-          <i id="lamp"></i>
-          <b>Oscilloscope</b>
-          <span id="phase" class="phase-pill">待机</span>
-          <span id="armBadge" class="arm-pill" hidden>⏳ 预约停机：待 &lt;100 rpm 自动停</span>
+  <!-- 右侧主工作区：上（Time Plotter + 虚拟仪表列）+ 下（Calibration / Recipe / System Log） -->
+  <div class="dock-main" id="rightCol">
+    <div class="upper-area" id="upperArea">
+      <!-- 中央：Time Plotter Array（三子图同步堆叠示波器） -->
+      <section class="dock-box plotter-box" id="scopePane">
+        <div class="dock-title">
+          <div class="title-left">
+            <i id="lamp" class="led"></i>
+            <span>Time Plotter · Experiment Layout</span>
+            <span id="phase" class="pill">Preview</span>
+            <span id="armBadge" class="pill pill-warn" hidden>⏳ Armed: Stop ≤100 rpm</span>
+          </div>
+          <span class="drag-hint">可从左侧拖拽信号至此画布</span>
         </div>
-        <div class="grow"></div>
-        <div class="seg-mini">
-          <button id="live" class="active">Live</button>
-          <button id="replay">Replay</button>
-        </div>
-        <button id="browse" class="mini-btn">打开批次</button>
-        <button id="cursor" class="mini-btn">双游标 A/B</button>
-        <button id="fit" class="mini-btn">Reset Zoom</button>
-      </div>
 
-      <div class="scope-stack" id="scopeStack">
-        <div class="sub-scope" data-pane="0">
-          <div class="sub-head"><span class="sub-name">CH1 · Speed [rpm]</span><div class="sub-legend" id="leg0"></div></div>
-          <div class="sub-plot" id="plot0"></div>
+        <div class="scope-stack" id="scopeStack">
+          <div class="sub-scope" data-pane="0">
+            <div class="sub-head"><span class="sub-name">Plot 1 · Speed [rpm]</span><div class="sub-legend" id="leg0"></div></div>
+            <div class="sub-plot" id="plot0"></div>
+          </div>
+          <div class="sub-scope" data-pane="1">
+            <div class="sub-head"><span class="sub-name">Plot 2 · Currents / BIO Signals [A]</span><div class="sub-legend" id="leg1"></div></div>
+            <div class="sub-plot" id="plot1"></div>
+          </div>
+          <div class="sub-scope" data-pane="2">
+            <div class="sub-head"><span class="sub-name">Plot 3 · Torque &amp; Power [N·m / W]</span><div class="sub-legend" id="leg2"></div></div>
+            <div class="sub-plot" id="plot2"></div>
+          </div>
         </div>
-        <div class="sub-scope" data-pane="1">
-          <div class="sub-head"><span class="sub-name">CH2 · Currents / BIO Signals [A]</span><div class="sub-legend" id="leg1"></div></div>
-          <div class="sub-plot" id="plot1"></div>
-        </div>
-        <div class="sub-scope" data-pane="2">
-          <div class="sub-head"><span class="sub-name">CH3 · Torque &amp; Power [N·m / W]</span><div class="sub-legend" id="leg2"></div></div>
-          <div class="sub-plot" id="plot2"></div>
-        </div>
-      </div>
 
-      <div class="measure-bar">
-        <label>测量通道<select id="measureSeries"></select></label>
-        <span id="delta">拖选任意子图同步缩放 X 轴，双击复位；开启「双游标 A/B」点击两点查看 Δt / Mean / RMS / Pk-Pk</span>
-      </div>
-    </section>
-
-    <div class="splitter-h" id="splitH" title="拖动调整示波器与调参表高度"></div>
-
-    <!-- 右下：高密度在线调参表格 -->
-    <section class="pane pane-table" id="tablePane">
-      <div class="pane-head">
-        <div class="pane-tabs">
-          <button id="tabPinned" class="active">★ Pinned <span id="pinCount">0</span></button>
-          <button id="tabAll">All Params <span id="paramCount">0</span></button>
-          <button id="tabRecipe">init.m Recipe</button>
+        <div class="measure-bar">
+          <label>Channel<select id="measureSeries"></select></label>
+          <span id="delta">拖选任意子图同步缩放 X 轴，双击复位；点 Ribbon「Cursors」放置 A/B 游标计算 Mean / RMS / Pk-Pk</span>
         </div>
-        <input id="paramSearch" class="inline-search" type="search" placeholder="搜索参数名、子系统路径、PI 或数组..." autocomplete="off">
+      </section>
+
+      <!-- 右侧：dSPACE 风格虚拟仪表列（SVG 转速表盘 + 数字表头 + 工业 LED 矩阵） -->
+      <aside class="dock-box inst-panel" id="instPanel">
+        <div class="dock-title"><span>Instrument Panel</span></div>
+        <div class="inst-body">
+          <!-- SVG 240° 工业转速表盘（带 0-100 rpm 安全停机绿弧） -->
+          <div class="gauge-card">
+            <div class="gauge-label">MOTOR SPEED</div>
+            <svg class="gauge-svg" viewBox="0 0 180 132" aria-label="转速表盘">
+              <!-- 背景弧 0..1200 rpm (r=62, 240°, L≈260) -->
+              <path class="g-track" d="M 36.3 119 A 62 62 0 1 1 143.7 119" />
+              <!-- 动态进度弧 -->
+              <path id="gaugeArc" class="g-val" d="M 36.3 119 A 62 62 0 1 1 143.7 119" stroke-dasharray="260" stroke-dashoffset="260" />
+              <!-- 外环 0..100 rpm 安全停机绿区弧（始终可见） -->
+              <path class="g-safe" d="M 30.2 122.5 A 69 69 0 0 1 22.0 100.0" />
+              <!-- 指针 -->
+              <g id="gaugeNeedle" transform="rotate(-120 90 88)">
+                <line x1="90" y1="88" x2="90" y2="34" class="g-needle" />
+                <circle cx="90" cy="88" r="5" class="g-hub" />
+              </g>
+              <text x="20" y="128" class="g-tick">0</text>
+              <text x="90" y="14" text-anchor="middle" class="g-tick">600</text>
+              <text x="164" y="128" text-anchor="end" class="g-tick">1200</text>
+            </svg>
+            <div class="gauge-read"><output id="n">0.0</output><em>rpm</em></div>
+          </div>
+
+          <!-- 工业数字表头 -->
+          <div class="meter-grid">
+            <div class="meter-cell">
+              <span class="m-lbl">SHAFT TORQUE</span>
+              <div class="m-val c-orange"><output id="tor">—</output><em>N·m</em></div>
+            </div>
+            <div class="meter-cell">
+              <span class="m-lbl">MECH POWER</span>
+              <div class="m-val c-blue"><output id="watts">—</output><em>W</em></div>
+            </div>
+            <div class="meter-cell">
+              <span class="m-lbl">EXEC TIME</span>
+              <div class="m-val"><output id="elapsed">0.00</output><em>s</em></div>
+            </div>
+          </div>
+
+          <!-- 工业 LED 指示矩阵 -->
+          <div class="led-matrix">
+            <div class="led-item"><i id="matOnline" class="led on"></i><span>ONLINE</span></div>
+            <div class="led-item"><i id="matRun" class="led"></i><span>RUNNING</span></div>
+            <div class="led-item"><i id="matSafe" class="led on"></i><span>SAFE ≤100</span></div>
+            <div class="led-item"><i id="matDaq" class="led on"></i><span>DAQ SYNC</span></div>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <div class="splitter-h" id="splitH" title="拖动调整示波器与标定表高度"></div>
+
+    <!-- 底部：Tabbed Dock（Calibration & Watch / Recipe init.m / System Log） -->
+    <section class="dock-box bottom-dock" id="tablePane">
+      <div class="dock-title">
+        <div class="mini-tabs">
+          <button id="tabPinned" class="active">★ Calibration (<span id="pinCount">0</span>)</button>
+          <button id="tabAll">All Parameters (<span id="paramCount">0</span>)</button>
+          <button id="tabRecipe">Recipe (init.m)</button>
+          <button id="tabLog">System Log</button>
+        </div>
+        <input id="paramSearch" class="inline-search" type="search" placeholder="搜索参数名、子系统、PI 或数组..." autocomplete="off">
         <div id="presets" class="presets"></div>
         <div class="grow"></div>
-        <button id="readPinned" class="mini-btn" hidden>回读全部</button>
-        <button id="snapshot" class="mini-btn">+ 保存预设</button>
-        <button id="reset" class="mini-btn">恢复初值</button>
+        <button id="readPinned" class="xs-btn" hidden>Read Target</button>
+        <button id="snapshot" class="xs-btn">+ Preset</button>
+        <button id="reset" class="xs-btn">Reset</button>
       </div>
       <div class="grid-wrap" id="tableWrap">
         <table class="param-table" id="paramTable">
           <thead>
             <tr>
               <th class="col-star">★</th>
-              <th class="col-path">子系统 / 模块路径</th>
-              <th class="col-name">参数名</th>
-              <th class="col-dim">维度</th>
-              <th class="col-def">初值 (.slx/init)</th>
-              <th class="col-val">当前值 / 在线编辑（回车立即写入）</th>
-              <th class="col-act">状态</th>
+              <th class="col-path">Subsystem / Block Path</th>
+              <th class="col-name">Parameter</th>
+              <th class="col-dim">Dim</th>
+              <th class="col-def">Default (.slx)</th>
+              <th class="col-val">Live Value / Inline Editor (Enter to Apply)</th>
+              <th class="col-act">State</th>
             </tr>
           </thead>
           <tbody id="paramBody"></tbody>
         </table>
         <div id="recipeBody" class="recipe-table-wrap" hidden></div>
+        <div id="sysLogBody" class="syslog-wrap" hidden></div>
       </div>
     </section>
   </div>
 </div>
 
-<!-- 底部 26px 极细状态栏 -->
+<!-- 底部 24px 状态栏 -->
 <footer class="statusbar">
-  <div id="log" role="status">就绪 · 可直接拖入 .slx 模型文件，或点击 ▶ Run 启动模拟台架</div>
+  <div id="log" role="status">就绪 · 可拖入 .slx 模型，或点 HOME → Start 启动模拟实验</div>
   <div class="sb-right">
-    <span class="sb-item"><i class="dot-dyn"></i>DYN-200: <b id="dyn">Sim 100Hz</b></span>
-    <span class="sb-item"><i class="dot-rtm"></i>RTM2054: <b id="rtm">Sim CH2/3/4</b></span>
-    <span class="sb-item"><i class="dot-slrt"></i>SLRT: <b id="slrt">Simulator</b></span>
-    <button id="folder" class="sb-btn">归档目录</button>
-    <button id="retry" class="sb-btn err-btn" hidden>重试导出</button>
+    <span id="sbModel">Built-in PMSM</span>
+    <span class="sb-sep">|</span>
+    <span>Ts = 100 μs (10 kHz)</span>
+    <button id="retry" class="sb-btn err-btn" hidden>Retry Export</button>
   </div>
 </footer>
 
-<!-- 拖放 .slx 全屏遮罩 -->
+<!-- 外部 .slx 文件拖放遮罩 -->
 <div id="dropOverlay" class="drop-overlay" hidden>
   <div class="drop-box">
     <strong>释放鼠标加载 Simulink 模型 (.slx)</strong>
-    <span>自动解析子系统树、全量 BIO 信号、PT 可调参数与 .slx / init.m 真实初值</span>
+    <span>自动解析子系统层级树、全量 BIO 信号、PT 可调参数及 .slx / init.m 真实初值</span>
   </div>
 </div>
 
@@ -193,10 +389,10 @@
 <dialog id="author">
   <button class="x" aria-label="关闭">×</button>
   <div class="author-head">
-    <img src="mark.svg" alt="" width="38" height="38">
+    <img src="mark.svg" alt="" width="36" height="36">
     <div>
       <h2>Speedgoat 上位机</h2>
-      <small>v0.2.0 · 半实物电机实验台架工作台</small>
+      <small>v0.3.0 · 半实物电机实验台架总控工作台</small>
     </div>
   </div>
   <dl>
@@ -209,11 +405,11 @@
 <!-- 弹窗：高速强制急停二次确认 -->
 <dialog id="confirmStop">
   <h2 class="danger">高速强制停机确认</h2>
-  <p>当前转速高于 100 rpm。13 板 CPLD 为互补输出，直接停波将导致桥臂主动短路过流。常规实验建议使用「预约安全停机（&lt;100 rpm 自动停）」。</p>
+  <p>当前转速高于 100 rpm。13 板 CPLD 为互补输出，直接停波将导致桥臂主动短路过流。常规实验请使用「预约安全停机（≤100 rpm 自动停）」。</p>
   <label class="agree"><input type="checkbox" id="isolated">我已确认断开 380 V 交流与直流母线强电，确认强制停止目标机</label>
   <div class="actions">
     <button class="x">取消</button>
-    <button id="armFromDlg" class="tb-btn">改为预约 &lt;100 rpm 停机</button>
+    <button id="armFromDlg" class="xs-btn">改为预约 ≤100 rpm 自动停</button>
     <button class="red" id="force" disabled>Force Stop</button>
   </div>
 </dialog>
@@ -221,10 +417,10 @@
 <!-- 弹窗：外设采集设置 -->
 <dialog id="device" class="wide-dialog">
   <button class="x" aria-label="关闭">×</button>
-  <h2>外设采集设置</h2>
+  <h2>DAQ &amp; 外设采集设置</h2>
   <div class="subhead">
     <h3>DYN-200 转矩仪 · 被动只读 8N1</h3>
-    <button id="refreshPorts" class="mini-btn">刷新串口</button>
+    <button id="refreshPorts" class="xs-btn">刷新串口</button>
   </div>
   <div class="dlg-grid three">
     <label>串口<select id="port"></select></label>
@@ -249,23 +445,23 @@
     <div class="ch-cell"><label><input type="checkbox" id="en3" checked> CH3</label><select id="ch3"></select></div>
     <div class="ch-cell"><label><input type="checkbox" id="en4" checked> CH4</label><select id="ch4"></select></div>
   </div>
-  <p class="note-sm">启用 1–3 个通道（默认 CH2/3/4，强制 DCL 1 MΩ、20 MHz 带宽、2.5 A/div），自动留出 1 个未启用通道作为 15 V 触发源。</p>
-  <div class="actions"><button class="x">取消</button><button id="apply" class="primary">应用配置</button></div>
+  <p class="note-sm">启用 1–3 个通道（默认 CH2/3/4，强制 DCL 1 MΩ、20 MHz 带宽、2.5 A/div），自动留出 1 个未启用通道作 15 V 触发源。</p>
+  <div class="actions"><button class="x">取消</button><button id="apply" class="primary">Apply</button></div>
 </dialog>
 
 <!-- 弹窗：保存参数预设 -->
 <dialog id="presetDialog">
   <button class="x" aria-label="关闭">×</button>
   <h2>保存参数预设</h2>
-  <p>将当前全部「★ Pinned」常用参数的值保存为命名预设，方便一键切换对比。</p>
-  <label>预设名称<input id="presetName" placeholder="例如：M2_LESO 或 高增益速度环" autocomplete="off"></label>
-  <div class="actions"><button class="x">取消</button><button id="savePresetOk" class="primary">保存</button></div>
+  <p>将当前全部「★ Calibration」常用参数的值保存为命名预设。</p>
+  <label>预设名称<input id="presetName" placeholder="例如：M2_LESO 或 速度环高增益" autocomplete="off"></label>
+  <div class="actions"><button class="x">取消</button><button id="savePresetOk" class="primary">Save</button></div>
 </dialog>
 
 <!-- 弹窗：在线更新 -->
 <dialog id="update">
   <button class="x" aria-label="关闭">×</button>
-  <small>发现新版本</small>
+  <small>Software Update</small>
   <h2 id="version"></h2>
   <p id="notes"></p>
   <progress id="progress" max="100" value="0"></progress>

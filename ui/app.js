@@ -4,11 +4,28 @@ const T = window.__TAURI__;
 const invoke = T.core.invoke;
 const request = (cmd, q = {}) => invoke("control", { cmd, q });
 const show = (id, value) => { if ($(id)) $(id).textContent = value; };
-const log = (text, err = false) => {
+
+const sysLogs = [];
+function log(text, err = false) {
   show("log", text);
   $("log").title = text;
   $("log").classList.toggle("err", err);
-};
+  const ts = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+  sysLogs.unshift({ ts, text, err });
+  if (sysLogs.length > 200) sysLogs.pop();
+  renderSysLog();
+}
+function renderSysLog() {
+  const box = $("sysLogBody");
+  if (!box || box.hidden) return;
+  box.replaceChildren();
+  for (const l of sysLogs) {
+    const row = make("div", box, null, "syslog-line" + (l.err ? " err" : ""));
+    make("span", row, `[${l.ts}]`, "syslog-ts");
+    row.append(l.text);
+  }
+}
+
 const safe = fn => async (...a) => {
   try { return await fn(...a); } catch (e) { log(String(e), true); }
 };
@@ -23,6 +40,7 @@ function make(tag, parent, text, cls) {
 }
 function options(id, list, value) {
   const el = $(id);
+  if (!el) return;
   el.replaceChildren();
   for (const x of list) {
     const [v, label] = Array.isArray(x) ? x : [x, x];
@@ -48,13 +66,38 @@ document.querySelectorAll(".x").forEach(x => {
 });
 on("about", () => $("author").showModal());
 
-// 点击空白处关闭顶部弹出菜单
+// Ribbon 页签切换
+document.querySelectorAll(".rtab").forEach(btn => {
+  btn.onclick = () => {
+    const tab = btn.dataset.rtab;
+    document.querySelectorAll(".rtab").forEach(b => b.classList.toggle("active", b === btn));
+    document.querySelectorAll(".ribbon-page").forEach(p => { p.hidden = p.id !== "rpage-" + tab; });
+  };
+});
+
 document.addEventListener("click", ev => {
-  if (!ev.target.closest(".split-btn")) {
+  if (!ev.target.closest(".r-split")) {
     $("buildMenu").hidden = true;
     $("stopMenu").hidden = true;
   }
 });
+
+function safeJsonParse(raw, fallback) {
+  try { const v = JSON.parse(raw); return v == null ? fallback : v; } catch { return fallback; }
+}
+// ========== 双主题切换（Engineering Dark / ControlDesk Classic Light） ==========
+let theme = localStorage.sgTheme || "dark";
+function applyTheme(next) {
+  theme = localStorage.sgTheme = next;
+  document.documentElement.setAttribute("data-theme", theme);
+  show("themeToggle", theme === "dark" ? "☀ Light Theme" : "☾ Dark Theme");
+  $("btnDark")?.classList.toggle("active", theme === "dark");
+  $("btnLight")?.classList.toggle("active", theme === "light");
+  if (charts[0]) drawAll(data, true);
+}
+on("themeToggle", () => applyTheme(theme === "dark" ? "light" : "dark"));
+on("btnDark", () => applyTheme("dark"));
+on("btnLight", () => applyTheme("light"));
 
 // ========== 可拖拽分栏分隔条 ==========
 function initSplitters() {
@@ -66,14 +109,12 @@ function initSplitters() {
   sh.onmousedown = () => { dh = true; sh.classList.add("dragging"); };
   window.addEventListener("mousemove", ev => {
     if (dv) {
-      const w = Math.max(210, Math.min(480, ev.clientX));
-      lp.style.width = w + "px";
+      lp.style.width = Math.max(205, Math.min(440, ev.clientX)) + "px";
       resizeCharts();
     }
     if (dh) {
       const rect = rc.getBoundingClientRect();
-      const h = Math.max(150, Math.min(rect.height - 220, rect.bottom - ev.clientY));
-      tp.style.height = h + "px";
+      tp.style.height = Math.max(145, Math.min(rect.height - 220, rect.bottom - ev.clientY)) + "px";
       resizeCharts();
     }
   });
@@ -87,14 +128,13 @@ function initSplitters() {
   });
 }
 
-// ========== 内置默认仿真模型 ==========
+// ========== 内置仿真模型 ==========
 const demo = {
   name: "Dual-3Phase PMSM (Built-in Sim)",
   irq: false,
   init: [
     ["EXP_SPEED_RPM", "[0 500 1000]"],
-    ["Ts_i", "1e-4 (10 kHz)"],
-    ["Ts_spd", "1e-3 (1 kHz)"],
+    ["Ts_i", "1e-4 (10 kHz)"], ["Ts_spd", "1e-3 (1 kHz)"],
     ["Rs", "0.23"], ["Ld", "1.89e-3"], ["Lq", "2.00e-3"], ["psif", "0.0264"], ["p", "5"]
   ],
   params: [
@@ -121,44 +161,53 @@ let scannedModels = [];
 let folder = localStorage.folder || "";
 let port = "", scope = false;
 let scopeAddr = localStorage.scopeAddr || "192.168.8.2:5025";
-let scopeChannels = JSON.parse(localStorage.scopeChannels || "[2,3,4]");
-let scopeGains = JSON.parse(localStorage.scopeGains || "{\"1\":100,\"2\":100,\"3\":100,\"4\":100}");
+let scopeChannels = safeJsonParse(localStorage.scopeChannels, [2, 3, 4]);
+if (!Array.isArray(scopeChannels) || !scopeChannels.length) scopeChannels = [2, 3, 4];
+let scopeGains = safeJsonParse(localStorage.scopeGains, { 1: 100, 2: 100, 3: 100, 4: 100 });
 let last = "", samples = [], data = [], preview = [], replaying = false;
+let runSignalDefs = null, stopBusy = false;
 let charts = [null, null, null], paneSeries = [[], [], []], allSeriesMeta = [];
 let measuring = false, cursors = [];
 
 function sync() {
   const busy = running || saving || pending;
-  for (const k of ["open", "modelList", "devices", "real", "mock", "speed", "tail", "install", "replay", "browse", "folder", "retry"]) {
+  for (const k of ["open", "modelList", "platformMode", "devices", "devices2", "speed", "tail", "install", "replay", "browse", "folder", "retry", "btnClearSigs"]) {
     if ($(k)) $(k).disabled = busy;
   }
-  $("connect").disabled = pending || mock || (running && !connected);
-  $("connect").textContent = connected ? "Disconnect" : "Connect";
+  $("connect").disabled = pending || mock || running || saving;
+  show("connectLabel", connected ? "Disconnect" : "Connect");
   $("build").disabled = $("buildMore").disabled = busy || mock || !path || !connected;
   $("start").disabled = busy || (!mock && !loaded);
-  $("stop").disabled = (!running && (!connected || mock)) || saving;
+  $("stop").disabled = (!running && (!connected || mock)) || saving || stopBusy;
   $("stopMore").disabled = $("stop").disabled;
+  if ($("buildMore").disabled) $("buildMenu").hidden = true;
+  if ($("stopMore").disabled) $("stopMenu").hidden = true;
   $("readPinned").hidden = mock || !loaded;
-  $("safetyBar").hidden = mock;
 
   $("stop").classList.toggle("armed", armedStop && running);
-  if (armedStop && running) {
-    show("stop", "⏳ Wait <100");
-  } else if (locked && running) {
-    show("stop", "■ Stop (<100)");
-  } else {
-    show("stop", "■ Stop");
-  }
+  show("stopLabel", armedStop && running ? "Wait ≤100" : "Stop");
   $("armBadge").hidden = !(armedStop && running);
   $("menuCancelArm").hidden = !armedStop;
-  $("lamp").classList.toggle("on", running);
+  $("lamp").className = "led" + (running ? " on" : "");
 
-  show("modelTag", mock ? (path ? "SLX · SIM" : "SIM") : (loaded ? "LOADED" : connected ? "ONLINE" : "OFFLINE"));
+  const online = mock || connected;
+  $("connDot").className = "led" + (online ? " on" : "");
+  show("connText", mock ? "Simulator Ready" : (loaded ? "TargetPC1 Loaded" : connected ? "TargetPC1 Online" : "Disconnected"));
+  show("modelTag", mock ? (path ? "SLX·SIM" : "SIM") : (loaded ? "LOADED" : connected ? "ONLINE" : "OFFLINE"));
   show("dyn", mock ? "Sim 100Hz" : (port || "Off"));
   show("rtm", mock ? "Sim CH2/3/4" : (scope ? `CH${scopeChannels.join("/")}` : "Off"));
   show("slrt", mock ? "Simulator" : (connected ? "R2019a" : "Offline"));
-  $("real").classList.toggle("active", !mock);
-  $("mock").classList.toggle("active", mock);
+  show("daqDynInfo", mock ? "Sim 100 Hz (Passive 8N1)" : (port ? `${port} · Connected` : "未连接"));
+  show("daqRtmInfo", `${scopeAddr} · CH${scopeChannels.join("/")} DCL`);
+  show("sbModel", model.name);
+
+  $("ledTarget").className = "led" + (online ? " on" : "");
+  $("ledDyn").className = "led" + (mock || port ? " on" : "");
+  $("ledRtm").className = "led" + (mock || scope ? " on" : "");
+  $("matOnline").className = "led" + (online ? " on" : "");
+  $("matRun").className = "led" + (running ? " on" : "");
+  $("matSafe").className = "led" + (!online ? " warn" : (!locked || !running ? " on" : " warn"));
+  $("matDaq").className = "led" + (mock || port || scope ? " on" : "");
 }
 
 async function work(fn) {
@@ -166,24 +215,35 @@ async function work(fn) {
   pending = true; sync();
   try { return await fn(); } finally { pending = false; sync(); }
 }
-function persist() {
-  if (key && view) localStorage.setItem(key, JSON.stringify(view));
-}
+function persist() { if (key && view) localStorage.setItem(key, JSON.stringify(view)); }
 function fuzzy(s, q) {
   if (!q) return true;
-  s = s.toLowerCase();
-  let j = 0;
-  for (const c of q.toLowerCase().replace(/\s/g, "")) {
-    j = s.indexOf(c, j) + 1;
-    if (!j) return false;
-  }
+  s = s.toLowerCase(); let j = 0;
+  for (const c of q.toLowerCase().replace(/\s/g, "")) { j = s.indexOf(c, j) + 1; if (!j) return false; }
   return true;
 }
 
-// ========== 模型加载与参数初值初始化 ==========
+// ========== SVG 转速表盘 & 虚拟仪表更新 ==========
+function metrics(p) {
+  const f = (x, n) => Number.isFinite(x) ? x.toFixed(n) : "—";
+  const rpm = Number.isFinite(p?.rpm) ? p.rpm : NaN;
+  show("n", f(rpm, 1));
+  show("tor", p?.meter_valid ? f(p?.torque, 2) : "—");
+  show("watts", p?.meter_valid ? f(p?.power, 1) : "—");
+  show("elapsed", f(p?.t || 0, 2));
+
+  // 更新 SVG 240° 转速表盘（0 ~ 1200 rpm）
+  const clamped = Number.isFinite(rpm) ? Math.max(0, Math.min(1200, Math.abs(rpm))) : 0;
+  const frac = clamped / 1200;
+  const deg = -120 + frac * 240;
+  $("gaugeNeedle")?.setAttribute("transform", `rotate(${deg.toFixed(1)} 90 88)`);
+  $("gaugeArc")?.setAttribute("stroke-dashoffset", String((260 * (1 - frac)).toFixed(1)));
+}
+
+// ========== 模型选择与参数初值 ==========
 function selectModel(m) {
   model = m;
-  key = "sgbench_v2:" + (path || "builtin_demo");
+  key = "sgbench_v3:" + (path || "builtin_demo");
   selectedPrefix = "";
   const defaults = m.params
     .filter(e =>
@@ -195,21 +255,18 @@ function selectModel(m) {
   const speedSig = m.signals.find(s => s.block.endsWith("FAST_TELEMETRY/n_meas"))
     || m.signals.find(s => s.block.endsWith("/n_meas") || s.name === "n_meas");
 
-  const saved = JSON.parse(localStorage.getItem(key) || "null");
-  view = saved || {
-    pins: defaults,
-    signals: [], // [{id, pane: 0|1|2}]
-    speed: speedSig?.block || "",
-    tail: "",
-    presets: [],
-    elements: {}
+  const saved = safeJsonParse(localStorage.getItem(key), null);
+  view = saved && typeof saved === "object" ? saved : {
+    pins: defaults, signals: [], speed: speedSig?.block || "", tail: "", presets: [], elements: {}
   };
+  if (!Array.isArray(view.pins)) view.pins = defaults;
   if (!Array.isArray(view.presets)) view.presets = [];
   if (!Array.isArray(view.signals)) view.signals = [];
+  if (!view.elements || typeof view.elements !== "object") view.elements = {};
   view.pins = view.pins.filter(id => model.params[id - 1]);
   view.signals = view.signals.filter(x => x && model.signals[x.id - 1]);
+  runSignalDefs = null;
 
-  // 转速安全信号白名单（严格仅允许实测机械转速 rpm，排除 ref/target/cmd/err/rad/s）
   const scalarSignals = m.signals.filter(e => e.rows * e.cols === 1);
   const speedPaths = scalarSignals
     .filter(e => {
@@ -227,10 +284,7 @@ function selectModel(m) {
     $(k).onchange = () => { view[k] = $(k).title = $(k).value; persist(); };
   }
 
-  // 从 .slx / init.m 提取的真实 default_val 初始化当前参数表（离线即可直接编辑试跑！）
-  params = {};
-  initial = {};
-  syncedIds = new Set();
+  params = {}; initial = {}; syncedIds = new Set();
   for (const p of m.params) {
     if (p.default_val && p.default_val.length === p.rows * p.cols) {
       params[p.id] = p.default_val.slice();
@@ -241,17 +295,14 @@ function selectModel(m) {
     }
   }
 
+  show("appMetaText", `${m.signals.length} Signals · ${m.params.length} Params${m.irq ? " · IRQ" : ""}`);
   show("sigCount", m.signals.length);
   show("paramCount", m.params.length);
   show("pinCount", view.pins.length);
-  renderTree();
-  renderPresets();
-  renderTable();
-  renderRecipeTab();
-  sync();
+  renderTree(); renderPresets(); renderTable(); renderRecipeTab(); sync();
 }
 
-// ========== 左侧：Simulink 子系统层级树 + 信号映射 ==========
+// ========== 左侧 Variable Browser + ControlDesk 拖拽连线 ==========
 function buildSubsystemTree() {
   const root = { name: "All Subsystems", prefix: "", count: model.params.length, children: new Map() };
   let wsCount = 0;
@@ -259,20 +310,15 @@ function buildSubsystemTree() {
     if (!p.block) { wsCount++; continue; }
     const parts = p.block.split("/");
     const dirs = parts.length > 1 ? parts.slice(0, -1) : parts;
-    let cur = root;
-    let acc = "";
+    let cur = root, acc = "";
     for (const d of dirs) {
       acc = acc ? acc + "/" + d : d;
-      if (!cur.children.has(d)) {
-        cur.children.set(d, { name: d, prefix: acc, count: 0, children: new Map() });
-      }
+      if (!cur.children.has(d)) cur.children.set(d, { name: d, prefix: acc, count: 0, children: new Map() });
       cur = cur.children.get(d);
       cur.count++;
     }
   }
-  if (wsCount > 0) {
-    root.children.set("__workspace__", { name: "Workspace (init.m)", prefix: "__workspace__", count: wsCount, children: new Map() });
-  }
+  if (wsCount > 0) root.children.set("__workspace__", { name: "Workspace (init.m)", prefix: "__workspace__", count: wsCount, children: new Map() });
   return root;
 }
 
@@ -290,26 +336,24 @@ function renderTree() {
       if (!fuzzy(`${s.id} ${s.block} ${s.name}`, q)) continue;
       if (++shown > 250 && !q) break;
       const row = make("div", frag, null, "sig-row");
+      row.onmousedown = ev => {
+        if (running || saving || ev.button !== 0 || ev.target.closest("input,select")) return;
+        startPointerSignalDrag(s, ev);
+      };
       const entry = view.signals.find(x => x.id === s.id);
       const cb = make("input", row);
-      cb.type = "checkbox";
-      cb.checked = !!entry;
-      cb.disabled = running;
+      cb.type = "checkbox"; cb.checked = !!entry; cb.disabled = running;
       const meta = make("div", row, null, "sig-meta");
       make("div", meta, s.name || s.block.split("/").pop(), "sig-name");
       make("div", meta, `${s.block} (${s.rows}×${s.cols})`, "sig-path").title = s.block;
       const sel = make("select", row, null, "sig-pane-sel");
-      sel.add(new Option("CH1", "0"));
-      sel.add(new Option("CH2", "1"));
-      sel.add(new Option("CH3", "2"));
+      sel.add(new Option("P1", "0")); sel.add(new Option("P2", "1")); sel.add(new Option("P3", "2"));
       sel.value = String(entry ? entry.pane : 1);
       sel.disabled = !entry || running;
       cb.onchange = () => {
         if (cb.checked) view.signals.push({ id: s.id, pane: +sel.value });
         else view.signals = view.signals.filter(x => x.id !== s.id);
-        sel.disabled = !cb.checked;
-        persist();
-        drawAll(data);
+        sel.disabled = !cb.checked; persist(); drawAll(data);
       };
       sel.onchange = () => {
         const it = view.signals.find(x => x.id === s.id);
@@ -323,13 +367,12 @@ function renderTree() {
 
   const tree = buildSubsystemTree();
   const frag = document.createDocumentFragment();
-
   function addNode(node, depth) {
     if (q && node.prefix && !fuzzy(node.prefix + " " + node.name, q) && node.children.size === 0) return;
     const hasKids = node.children.size > 0;
     const open = !node.prefix || expandedNodes.has(node.prefix) || !!q;
     const row = make("div", frag, null, "tree-node" + (selectedPrefix === node.prefix ? " selected" : ""));
-    row.style.paddingLeft = (8 + depth * 14) + "px";
+    row.style.paddingLeft = (8 + depth * 13) + "px";
     const arrow = make("span", row, hasKids ? (open ? "▾" : "▸") : "·", "tree-arrow");
     if (hasKids && node.prefix) {
       arrow.onclick = ev => {
@@ -344,22 +387,53 @@ function renderTree() {
     row.onclick = () => {
       selectedPrefix = node.prefix;
       if (node.prefix && tableTab === "pinned") tableTab = "all";
-      renderTree();
-      renderTable();
+      renderTree(); renderTable();
     };
-    if (hasKids && open) {
-      for (const child of node.children.values()) addNode(child, depth + 1);
-    }
+    if (hasKids && open) for (const child of node.children.values()) addNode(child, depth + 1);
   }
   addNode(tree, 0);
   body.append(frag);
 }
-
 on("expTree", () => { expTab = "tree"; renderTree(); });
 on("expSignals", () => { expTab = "signals"; renderTree(); });
 $("treeSearch").oninput = renderTree;
 
-// ========== 右下：高密度在线调参表格 ==========
+// 指针式内部拖拽（兼容 Windows WebView2 原生 .slx 文件拖放，零冲突）
+let dragSig = null, dragGhost = null, dragMoved = false, dragStartX = 0, dragStartY = 0;
+function startPointerSignalDrag(s, ev) {
+  dragSig = s; dragMoved = false; dragStartX = ev.clientX; dragStartY = ev.clientY;
+}
+window.addEventListener("mousemove", ev => {
+  if (!dragSig) return;
+  if (!dragMoved && Math.hypot(ev.clientX - dragStartX, ev.clientY - dragStartY) < 6) return;
+  dragMoved = true;
+  if (!dragGhost) {
+    dragGhost = make("div", document.body, `+ ${dragSig.name || dragSig.block.split("/").pop()}`, "drag-ghost");
+  }
+  dragGhost.style.left = (ev.clientX + 12) + "px";
+  dragGhost.style.top = (ev.clientY + 12) + "px";
+  const hit = document.elementFromPoint(ev.clientX, ev.clientY)?.closest(".sub-scope");
+  document.querySelectorAll(".sub-scope").forEach(el => el.classList.toggle("drop-target", el === hit));
+});
+window.addEventListener("mouseup", ev => {
+  if (!dragSig) return;
+  const s = dragSig, moved = dragMoved;
+  dragSig = null; dragMoved = false;
+  dragGhost?.remove(); dragGhost = null;
+  document.querySelectorAll(".sub-scope").forEach(el => el.classList.remove("drop-target"));
+  if (!moved || running || saving) return;
+  const hit = document.elementFromPoint(ev.clientX, ev.clientY)?.closest(".sub-scope");
+  if (!hit) return;
+  const pane = Number(hit.dataset.pane);
+  const existing = view.signals.find(x => x.id === s.id);
+  if (existing) existing.pane = pane;
+  else view.signals.push({ id: s.id, pane });
+  persist(); renderTree(); drawAll(data);
+  const name = s.name || s.block.split("/").pop();
+  log(mock ? `已绑定信号 ${name} 至 Plot ${pane + 1}（真机运行生效）` : `已将信号 ${name} 绑定至 Plot ${pane + 1}`);
+});
+
+// ========== 底部 Calibration & Watch 标定表格 ==========
 function paramRole(e) {
   if (/pi_speed$/i.test(e.block) && e.name === "P") return { role: "pi_p", base: e.default_val?.[0] || 1.8 };
   if (/pi_speed$/i.test(e.block) && e.name === "I") return { role: "pi_i", base: e.default_val?.[0] || 5.0 };
@@ -368,7 +442,7 @@ function paramRole(e) {
 
 async function readParams(ids) {
   if (!ids.length || mock) return;
-  if (!loaded) throw Error("请先 Connect 并 Build/Load 应用至 TargetPC1");
+  if (!loaded) throw Error("请先 Connect 并 Build/Load 应用");
   const seq = loadSeq;
   const result = await request("get_params", { indices: ids });
   if (seq !== loadSeq) return;
@@ -385,9 +459,7 @@ async function writeParam(id, value) {
   const seq = loadSeq;
   const e = model.params[id - 1];
   const expected = e.rows * e.cols;
-  if (value.length !== expected || !value.every(Number.isFinite)) {
-    throw Error(`${e.name} 需要 ${expected} 个有效数字`);
-  }
+  if (value.length !== expected || !value.every(Number.isFinite)) throw Error(`${e.name} 需要 ${expected} 个有效数字`);
   if (!mock && !syncedIds.has(id)) await readParams([id]);
   if (seq !== loadSeq) return;
   const meta = paramRole(e);
@@ -406,45 +478,31 @@ function fmtCompact(arr) {
 }
 
 function renderRecipeTab() {
-  const box = $("recipeBody");
-  box.replaceChildren();
+  const box = $("recipeBody"); box.replaceChildren();
   const rows = model.init || [];
-  if (!rows.length) {
-    make("div", box, "当前模型目录未检测到 init.m 配方文件", "td-path");
-    return;
-  }
+  if (!rows.length) { make("div", box, "未检测到 init.m 配方文件", "td-path"); return; }
   for (const [k, v] of rows) {
     const item = make("div", box, null, "recipe-item");
-    make("span", item, k);
-    const val = make("span", item, v);
-    val.title = v;
+    make("span", item, k); make("span", item, v).title = v;
   }
 }
 
 function renderPresets() {
-  const box = $("presets");
-  box.replaceChildren();
+  const box = $("presets"); box.replaceChildren();
   if (!view?.presets?.length) return;
   view.presets.forEach((p, idx) => {
     const chip = make("span", box, null, "preset-chip");
     const applyBtn = make("button", chip, p.name);
-    applyBtn.title = `应用预设「${p.name}」（${p.rows.length} 项）`;
     applyBtn.onclick = safe(() => work(async () => {
       if (!p.rows.length) return;
-      if (p.rows.some(r => r.name !== model.params[r.id - 1]?.name || r.block !== model.params[r.id - 1]?.block)) {
-        throw Error("预设与当前模型不匹配");
-      }
+      if (p.rows.some(r => r.name !== model.params[r.id - 1]?.name || r.block !== model.params[r.id - 1]?.block)) throw Error("预设与当前模型不匹配");
       if (!mock) {
-        if (!await confirmAction(`应用预设「${p.name}」`, p.rows.map(r => `${r.name} → [${r.value.join(", ")}]`).join("\n"))) return;
+        if (!await confirmAction(`Apply Preset「${p.name}」`, p.rows.map(r => `${r.name} → [${r.value.join(", ")}]`).join("\n"))) return;
         await readParams(p.rows.map(r => r.id));
       }
       const applied = [];
       try {
-        for (const r of p.rows) {
-          const old = params[r.id]?.slice();
-          await writeParam(r.id, r.value);
-          applied.push([r.id, old]);
-        }
+        for (const r of p.rows) { const old = params[r.id]?.slice(); await writeParam(r.id, r.value); applied.push([r.id, old]); }
         log(`已应用参数预设「${p.name}」`);
       } catch (err) {
         for (const [id, v] of applied.reverse()) { if (v) { try { await writeParam(id, v); } catch (_) {} } }
@@ -460,15 +518,16 @@ function renderTable() {
   $("tabPinned").classList.toggle("active", tableTab === "pinned");
   $("tabAll").classList.toggle("active", tableTab === "all");
   $("tabRecipe").classList.toggle("active", tableTab === "recipe");
+  $("tabLog").classList.toggle("active", tableTab === "log");
   show("pinCount", view ? view.pins.length : 0);
 
-  const isRecipe = tableTab === "recipe";
-  $("paramTable").hidden = isRecipe;
-  $("recipeBody").hidden = !isRecipe;
-  if (isRecipe) return;
+  $("paramTable").hidden = tableTab === "recipe" || tableTab === "log";
+  $("recipeBody").hidden = tableTab !== "recipe";
+  $("sysLogBody").hidden = tableTab !== "log";
+  if (tableTab === "log") { renderSysLog(); return; }
+  if (tableTab === "recipe") return;
 
-  const tbody = $("paramBody");
-  tbody.replaceChildren();
+  const tbody = $("paramBody"); tbody.replaceChildren();
   const q = $("paramSearch").value.trim();
   const canWrite = mock || loaded;
   const frag = document.createDocumentFragment();
@@ -484,39 +543,28 @@ function renderTable() {
     if (++count > 200 && !q) break;
 
     const tr = make("tr", frag);
-    // ★
     const tdStar = make("td", tr, null, "col-star");
     const pin = view.pins.includes(e.id);
     const star = make("button", tdStar, pin ? "★" : "☆", "star" + (pin ? " pinned" : ""));
-    star.onclick = () => {
-      view.pins = pin ? view.pins.filter(i => i !== e.id) : [...view.pins, e.id];
-      persist();
-      renderTable();
-    };
-    // Path & Name & Dim & Default
+    star.onclick = () => { view.pins = pin ? view.pins.filter(i => i !== e.id) : [...view.pins, e.id]; persist(); renderTable(); };
     make("td", tr, e.block || "Workspace (init.m)", "td-path").title = e.block || "Workspace";
     make("td", tr, e.name, "td-name").title = e.name;
     make("td", tr, `${e.rows}×${e.cols}`, "td-dim");
     make("td", tr, fmtCompact(e.default_val), "td-def").title = e.default_val?.join(", ") || "";
 
-    // Inline Editor
     const tdVal = make("td", tr);
     const wrap = make("div", tdVal, null, "val-inline");
     const total = e.rows * e.cols;
     const curVals = params[e.id] || [];
     let getVals;
-
     const tdAct = make("td", tr);
     const stSpan = make("span", tdAct, syncedIds.has(e.id) ? "✓ Synced" : (canWrite ? "Ready" : "Locked"), syncedIds.has(e.id) ? "st-ok" : "st-idle");
 
     const doCommit = safe(async () => {
       const vals = getVals();
-      if (vals.length !== total || !vals.every(Number.isFinite)) {
-        throw Error(`${e.name} 需要填全 ${total} 个有效数值（禁止留空）`);
-      }
+      if (vals.length !== total || !vals.every(Number.isFinite)) throw Error(`${e.name} 需要填全 ${total} 个有效数字`);
       await writeParam(e.id, vals);
-      stSpan.textContent = "✓ Synced";
-      stSpan.className = "st-ok";
+      stSpan.textContent = "✓ Synced"; stSpan.className = "st-ok";
     });
 
     if (total > 1 && total <= 12) {
@@ -529,14 +577,10 @@ function renderTable() {
         inp.value = curVals[i] != null ? String(curVals[i]) : "";
         inp.disabled = !canWrite;
         inp.onpaste = ev => {
-          const txt = (ev.clipboardData || window.clipboardData).getData("text").trim();
-          const parts = txt.split(/[\s,，;]+/).filter(Boolean);
+          const parts = (ev.clipboardData || window.clipboardData).getData("text").trim().split(/[\s,，;]+/).filter(Boolean);
           if (parts.length > 1) {
             ev.preventDefault();
-            if (i + parts.length > cells.length) {
-              log(`粘贴长度(${parts.length})超出剩余格数(${cells.length - i})`, true);
-              return;
-            }
+            if (i + parts.length > cells.length) { log(`粘贴长度(${parts.length})超出剩余格数`, true); return; }
             parts.forEach((v, k) => { cells[i + k].value = v; });
           }
         };
@@ -553,14 +597,11 @@ function renderTable() {
       getVals = () => inp.value.trim().split(/[\s,，;]+/).filter(Boolean).map(Number);
     }
     const wBtn = make("button", wrap, "Set", "btn-write");
-    wBtn.disabled = !canWrite;
-    wBtn.onclick = doCommit;
+    wBtn.disabled = !canWrite; wBtn.onclick = doCommit;
   }
-
   if (!frag.childNodes.length) {
     const tr = make("tr", frag);
-    const td = make("td", tr, tableTab === "pinned" ? "暂无钉选参数，点击「All Params」星标 ☆ 即可钉选" : "无匹配参数", "td-path");
-    td.colSpan = 7;
+    make("td", tr, "无匹配参数", "td-path").colSpan = 7;
   }
   tbody.append(frag);
 }
@@ -568,76 +609,61 @@ function renderTable() {
 on("tabPinned", () => { tableTab = "pinned"; renderTable(); });
 on("tabAll", () => { tableTab = "all"; renderTable(); });
 on("tabRecipe", () => { tableTab = "recipe"; renderTable(); });
+on("tabLog", () => { tableTab = "log"; renderTable(); });
 $("paramSearch").oninput = renderTable;
-on("readPinned", () => work(async () => { await readParams(view.pins); renderTable(); log("已回读全部常用参数"); }));
-
+on("readPinned", () => work(async () => { await readParams(view.pins); renderTable(); log("已从目标机回读常用参数"); }));
 on("snapshot", async () => {
-  if (!view.pins.length) throw Error("请先在参数表中钉选常用参数");
+  if (!view.pins.length) throw Error("请先钉选常用参数");
   if (!mock) await readParams(view.pins);
   $("presetName").value = `Preset_${view.presets.length + 1}`;
-  $("presetDialog").showModal();
-  $("presetName").select();
+  $("presetDialog").showModal(); $("presetName").select();
 });
 on("savePresetOk", () => {
   const name = $("presetName").value.trim();
   if (!name) throw Error("请输入预设名称");
-  const rows = view.pins.map(id => ({
-    id, block: model.params[id - 1].block, name: model.params[id - 1].name, value: (params[id] || [0]).slice()
-  }));
+  const rows = view.pins.map(id => ({ id, block: model.params[id - 1].block, name: model.params[id - 1].name, value: (params[id] || [0]).slice() }));
   const idx = view.presets.findIndex(p => p.name === name);
-  if (idx >= 0) view.presets[idx] = { name, rows };
-  else view.presets.push({ name, rows });
-  persist();
-  $("presetDialog").close();
-  renderPresets();
-  log(`已保存预设「${name}」（${rows.length} 项）`);
+  if (idx >= 0) view.presets[idx] = { name, rows }; else view.presets.push({ name, rows });
+  persist(); $("presetDialog").close(); renderPresets(); log(`已保存参数预设「${name}」`);
 });
 on("reset", () => work(async () => {
   const rows = view.pins.map(id => ({ id, value: initial[id] })).filter(r => r.value);
   if (!rows.length) throw Error("暂无可恢复的初始值");
   for (const r of rows) await writeParam(r.id, r.value);
-  renderTable();
-  log("已恢复全部常用参数初值");
+  renderTable(); log("已恢复常用参数初值");
 }));
 
-// ========== 右上：三子图同步堆叠示波器（uPlot Sync） ==========
-const syncGroup = uPlot.sync("sg-osc-sync");
-const palette = ["#3dd9b3", "#8aa0b8", "#f5a647", "#69b1ff", "#b994ff", "#f27999", "#4dd0e1"];
-
-function metrics(p) {
-  const f = (x, n) => Number.isFinite(x) ? x.toFixed(n) : "—";
-  show("n", f(p?.rpm, 1));
-  show("tor", p?.meter_valid ? f(p?.torque, 2) : "—");
-  show("watts", p?.meter_valid ? f(p?.power, 1) : "—");
-  show("elapsed", f(p?.t || 0, 2));
-}
+// ========== Simulink Data Inspector 标准色板三子图同步示波器 ==========
+const syncGroup = uPlot.sync("sg-sdi-sync");
+// MathWorks Simulink Data Inspector 标准七色
+const sdiColors = ["#0072BD", "#D95319", "#EDB120", "#7E2F8E", "#77AC30", "#4DBEEE", "#A2142F"];
 
 function buildPaneDefs() {
   const p0 = [
-    { label: "n_meas (rpm)", get: p => p.rpm, scale: "y", stroke: "#3dd9b3", width: 1.8 },
-    { label: "n_ref (rpm)", get: p => p.target, scale: "y", stroke: "#7f96ad", width: 1.3, dash: [5, 4] },
-    { label: "shaft (rpm)", get: p => p.meter_valid ? p.shaft : null, scale: "y", stroke: "#69b1ff", width: 1.2, show: !mock && !!port }
+    { label: "n_meas (rpm)", get: p => p.rpm, scale: "y", stroke: "#0072BD", width: 1.9 },
+    ...(mock ? [{ label: "n_ref (rpm)", get: p => p.target, scale: "y", stroke: "#D95319", width: 1.4, dash: [5, 4] }] : []),
+    { label: "shaft (rpm)", get: p => p.meter_valid ? p.shaft : null, scale: "y", stroke: "#77AC30", width: 1.3, show: !mock && !!port }
   ];
   const p1 = mock
     ? [
-        { label: "ia (A)", get: p => p.phase?.[0], scale: "y", stroke: "#69b1ff", width: 1.4 },
-        { label: "ib (A)", get: p => p.phase?.[1], scale: "y", stroke: "#b994ff", width: 1.4 },
-        { label: "ic (A)", get: p => p.phase?.[2], scale: "y", stroke: "#f27999", width: 1.4 }
+        { label: "ia (A)", get: p => p.phase?.[0], scale: "y", stroke: "#0072BD", width: 1.4 },
+        { label: "ib (A)", get: p => p.phase?.[1], scale: "y", stroke: "#D95319", width: 1.4 },
+        { label: "ic (A)", get: p => p.phase?.[2], scale: "y", stroke: "#EDB120", width: 1.4 }
       ]
     : [];
   const p2 = [
-    { label: "Torque (N·m)", get: p => p.meter_valid ? p.torque : null, scale: "y", stroke: "#f5a647", width: 1.7 },
-    { label: "Power (W)", get: p => p.meter_valid ? p.power : null, scale: "y2", stroke: "#69b1ff", width: 1.3 }
+    { label: "Torque (N·m)", get: p => p.meter_valid ? p.torque : null, scale: "y", stroke: "#D95319", width: 1.8 },
+    { label: "Power (W)", get: p => p.meter_valid ? p.power : null, scale: "y2", stroke: "#4DBEEE", width: 1.4 }
   ];
   const panes = [p0, p1, p2];
-  view.signals.forEach((sigItem, idx) => {
+  const activeExtra = runSignalDefs || (mock ? [] : view.signals.map(sigItem => {
     const s = model.signals[sigItem.id - 1];
-    if (!s) return;
-    const label = s.name || s.block.split("/").pop();
-    const targetPane = panes[sigItem.pane] || panes[1];
-    if (!mock) {
-      targetPane.push({ label, get: p => p.extra?.[idx], scale: "y", stroke: palette[(idx + 3) % palette.length], width: 1.4 });
-    }
+    return s ? { label: s.name || s.block.split("/").pop(), pane: sigItem.pane } : null;
+  }).filter(Boolean));
+  activeExtra.forEach((sig, idx) => {
+    (panes[sig.pane] || panes[1]).push({
+      label: sig.label, get: p => p.extra?.[idx], scale: "y", stroke: sdiColors[(idx + 2) % sdiColors.length], width: 1.4
+    });
   });
   return panes;
 }
@@ -646,49 +672,45 @@ function colsFor(rows, defs) {
   return [rows.map(x => x.t), ...defs.map(d => rows.map(p => d.get(p) ?? null))];
 }
 
-function drawAll(rows) {
-  data = rows;
-  cursors = [];
+function drawAll(rows, preserveUi = false) {
+  const prevCursors = preserveUi ? cursors.slice() : [];
+  const prevMeasureIdx = preserveUi ? +($("measureSeries")?.value || 0) : 0;
+  const prevVis = preserveUi ? charts.map(c => c ? c.series.slice(1).map(s => s.show) : null) : [];
+  data = rows; cursors = prevCursors;
   paneSeries = buildPaneDefs();
   allSeriesMeta = [];
+  const cs = getComputedStyle(document.documentElement);
+  const gridStroke = cs.getPropertyValue("--grid-line").trim() || "#26262a";
+  const axisStroke = cs.getPropertyValue("--axis-txt").trim() || "#9aa0a6";
 
   for (let p = 0; p < 3; p++) {
     charts[p]?.destroy();
     const defs = paneSeries[p];
-    const box = $("plot" + p);
-    const leg = $("leg" + p);
+    if (preserveUi && prevVis[p] && prevVis[p].length === defs.length) {
+      defs.forEach((d, idx) => { d.show = prevVis[p][idx]; });
+    }
+    const box = $("plot" + p), leg = $("leg" + p);
     leg.replaceChildren();
-    const axisStyle = { stroke: "#7a90a6", font: "11px Consolas", grid: { stroke: "#18222e", width: 1 }, ticks: { show: false }, gap: 6 };
+    const axisStyle = { stroke: axisStroke, font: "10.5px Consolas", grid: { stroke: gridStroke, width: 1 }, ticks: { show: false }, gap: 5 };
     const scales = { x: { time: false }, y: { auto: true } };
     const axes = [
-      { ...axisStyle, size: p === 2 ? 24 : 18, values: (_, v) => p === 2 ? v.map(t => Number(t).toFixed(1) + "s") : v.map(() => "") },
-      { ...axisStyle, scale: "y", size: 48 }
+      { ...axisStyle, size: p === 2 ? 22 : 16, values: (_, v) => p === 2 ? v.map(t => Number(t).toFixed(1) + "s") : v.map(() => "") },
+      { ...axisStyle, scale: "y", size: 46 }
     ];
-    if (p === 2) {
-      scales.y2 = { auto: true };
-      axes.push({ ...axisStyle, side: 1, scale: "y2", size: 44, grid: { show: false } });
-    }
+    if (p === 2) { scales.y2 = { auto: true }; axes.push({ ...axisStyle, side: 1, scale: "y2", size: 42, grid: { show: false } }); }
     const series = [{}, ...defs.map(d => ({
       label: d.label, scale: d.scale, stroke: d.stroke, width: d.width || 1.4,
       dash: d.dash || [], show: d.show !== false, points: { show: false }
     }))];
     const opts = {
-      width: Math.max(120, box.clientWidth),
-      height: Math.max(60, box.clientHeight),
-      legend: { show: false },
-      padding: [6, 4, 0, 0],
-      scales, axes, series,
-      cursor: {
-        sync: { key: syncGroup.key, setSeries: false },
-        drag: { x: true, y: false },
-        points: { size: 5 }
-      },
+      width: Math.max(120, box.clientWidth), height: Math.max(58, box.clientHeight),
+      legend: { show: false }, padding: [5, 4, 0, 0], scales, axes, series,
+      cursor: { sync: { key: syncGroup.key, setSeries: false }, drag: { x: true, y: false }, points: { size: 5 } },
       hooks: {
         draw: [u => drawMarkers(u)],
         setSelect: [u => {
           if (u.select.width > 2) {
-            const min = u.posToVal(u.select.left, "x");
-            const max = u.posToVal(u.select.left + u.select.width, "x");
+            const min = u.posToVal(u.select.left, "x"), max = u.posToVal(u.select.left + u.select.width, "x");
             charts.forEach(c => { if (c && c !== u) c.setScale("x", { min, max }); });
           }
         }]
@@ -696,32 +718,25 @@ function drawAll(rows) {
     };
     const u = new uPlot(opts, colsFor(rows, defs), box);
     charts[p] = u;
-
     defs.forEach((d, idx) => {
-      const metaIdx = allSeriesMeta.length;
-      allSeriesMeta.push({ label: `CH${p + 1} · ${d.label}`, get: d.get });
+      allSeriesMeta.push({ label: `Plot ${p + 1} · ${d.label}`, get: d.get });
       const btn = make("button", leg);
       make("i", btn).style.background = d.stroke;
       btn.append(d.label);
       if (d.show === false) btn.classList.add("off");
-      btn.onclick = () => {
-        const vis = !u.series[idx + 1].show;
-        u.setSeries(idx + 1, { show: vis });
-        btn.classList.toggle("off", !vis);
-      };
+      btn.onclick = () => { const vis = !u.series[idx + 1].show; u.setSeries(idx + 1, { show: vis }); btn.classList.toggle("off", !vis); };
     });
-
     u.over.onclick = ev => {
       if (!measuring || !data.length) return;
       const idx = u.posToIdx(ev.clientX - u.over.getBoundingClientRect().left);
       if (cursors.length === 2) cursors = [];
       if (data[idx]) cursors.push(idx);
-      charts.forEach(c => c && drawMarkers(c));
-      updateMeasureText();
+      charts.forEach(c => c && drawMarkers(c)); updateMeasureText();
     };
-    u.over.ondblclick = () => resetZoom();
+    u.over.ondblclick = resetZoom;
   }
-  options("measureSeries", allSeriesMeta.map((m, i) => [i, m.label]), 0);
+  options("measureSeries", allSeriesMeta.map((m, i) => [i, m.label]), preserveUi ? Math.min(prevMeasureIdx, Math.max(0, allSeriesMeta.length - 1)) : 0);
+  if (preserveUi && cursors.length) charts.forEach(c => c && drawMarkers(c));
   updateMeasureText();
 }
 
@@ -732,19 +747,13 @@ function drawMarkers(u) {
     const x = u.valToPos(data[i].t, "x");
     if (x < 0 || x > u.over.clientWidth) return;
     const mark = make("div", u.over, null, "mark");
-    mark.style.left = x + "px";
-    make("span", mark, k ? "B" : "A");
+    mark.style.left = x + "px"; make("span", mark, k ? "B" : "A");
   });
 }
 
 function updateMeasureText() {
-  if (!measuring) {
-    show("delta", "拖选任意子图同步缩放 X 轴，双击复位；开启「双游标 A/B」点击两点查看 Δt / Mean / RMS / Pk-Pk");
-    return;
-  }
-  const [iA, iB] = cursors;
-  const a = data[iA], b = data[iB];
-  const m = allSeriesMeta[+$("measureSeries").value || 0];
+  if (!measuring) { show("delta", "拖选任意子图同步缩放 X 轴，双击复位；点 Ribbon「Cursors」放置 A/B 游标计算 Mean / RMS / Pk-Pk"); return; }
+  const [iA, iB] = cursors; const a = data[iA], b = data[iB]; const m = allSeriesMeta[+$("measureSeries").value || 0];
   if (!a) { show("delta", "在任意子图波形上点击放置游标 A 和 B"); return; }
   if (!b) { show("delta", `A = ${a.t.toFixed(3)} s · 请点击放置游标 B`); return; }
   if (!m) return;
@@ -752,117 +761,94 @@ function updateMeasureText() {
   let sum = 0, sq = 0, cnt = 0, mn = Infinity, mx = -Infinity;
   for (let k = lo; k <= hi; k++) {
     const y = m.get(data[k]);
-    if (Number.isFinite(y)) {
-      sum += y; sq += y * y; cnt++;
-      if (y < mn) mn = y;
-      if (y > mx) mx = y;
-    }
+    if (Number.isFinite(y)) { sum += y; sq += y * y; cnt++; if (y < mn) mn = y; if (y > mx) mx = y; }
   }
   const yA = m.get(a), yB = m.get(b);
   const f = v => Number.isFinite(v) ? v.toFixed(3) : "—";
   const dy = (Number.isFinite(yA) && Number.isFinite(yB)) ? (yB - yA).toFixed(3) : "—";
-  const txt = `A=${a.t.toFixed(3)}s  B=${b.t.toFixed(3)}s | Δt=${Math.abs(b.t - a.t).toFixed(3)}s | Δy=${dy} | Mean=${f(cnt ? sum / cnt : NaN)} | RMS=${f(cnt ? Math.sqrt(sq / cnt) : NaN)} | Pk-Pk=${f(cnt ? mx - mn : NaN)}`;
-  show("delta", txt);
-  $("delta").title = txt;
+  show("delta", `A=${a.t.toFixed(3)}s B=${b.t.toFixed(3)}s | Δt=${Math.abs(b.t - a.t).toFixed(3)}s | Δy=${dy} | Mean=${f(cnt ? sum / cnt : NaN)} | RMS=${f(cnt ? Math.sqrt(sq / cnt) : NaN)} | Pk-Pk=${f(cnt ? mx - mn : NaN)}`);
 }
 
 function resizeCharts() {
   for (let p = 0; p < 3; p++) {
     const box = $("plot" + p);
-    if (charts[p] && box) {
-      charts[p].setSize({ width: Math.max(120, box.clientWidth), height: Math.max(60, box.clientHeight) });
-    }
+    if (charts[p] && box) charts[p].setSize({ width: Math.max(120, box.clientWidth), height: Math.max(58, box.clientHeight) });
   }
 }
-function resetZoom() {
-  for (let p = 0; p < 3; p++) {
-    if (charts[p]) charts[p].setData(colsFor(data, paneSeries[p]), true);
-  }
-}
+function resetZoom() { for (let p = 0; p < 3; p++) if (charts[p]) charts[p].setData(colsFor(data, paneSeries[p]), true); }
 new ResizeObserver(resizeCharts).observe($("scopeStack"));
 $("measureSeries").onchange = updateMeasureText;
 on("cursor", () => {
-  measuring = !measuring;
-  $("cursor").classList.toggle("active", measuring);
-  cursors = [];
-  charts.forEach(c => c && drawMarkers(c));
-  updateMeasureText();
+  measuring = !measuring; $("cursor").classList.toggle("active", measuring);
+  cursors = []; charts.forEach(c => c && drawMarkers(c)); updateMeasureText();
 });
 on("fit", resetZoom);
+on("btnToggleGauge", () => {
+  const p = $("instPanel"); p.hidden = !p.hidden;
+  $("btnToggleGauge").classList.toggle("active", !p.hidden);
+  resizeCharts();
+});
+on("btnClearSigs", () => { view.signals = []; persist(); renderTree(); drawAll(data); log("已清空自定义信号通道绑定"); });
 
-// ========== 模型切换与原生拖拽 ==========
-function emptyModel(name = "请选择或拖入 .slx 模型") {
-  return { name, signals: [], params: [], irq: false, init: [] };
-}
+// ========== 模型切换、Platform 切换与拖放 ==========
+function emptyModel(name = "请选择或拖入 .slx 模型") { return { name, signals: [], params: [], irq: false, init: [] }; }
 
 async function openModelPath(file) {
   const seq = ++loadSeq;
-  if (!file) {
-    path = ""; loaded = false;
-    selectModel(mock ? demo : emptyModel());
-    drawAll(mock ? preview : []);
-    return;
-  }
+  if (!file) { path = ""; loaded = false; selectModel(mock ? demo : emptyModel()); drawAll(mock ? preview : []); return; }
   let meta;
   try {
     meta = await invoke("inspect", { path: file });
     if (seq !== loadSeq) return;
     path = file; loaded = false;
     const filled = meta.params.filter(p => p.default_val?.length).length;
-    log(`已加载 ${meta.name}：${meta.signals.length} 信号 / ${meta.params.length} 参数（自动提取 ${filled} 项真实初值）`);
+    log(`已加载 ${meta.name}：${meta.signals.length} 信号 / ${meta.params.length} 参数（提取 ${filled} 项真实初值）`);
   } catch (e) {
     if (seq !== loadSeq) return;
-    path = file; loaded = false;
-    meta = emptyModel(file.split("\\").pop());
-    log("尚未检测到 bio/pt 编译表（需在真机模式执行一次 Build）· " + e, true);
+    path = file; loaded = false; meta = emptyModel(file.split("\\").pop());
+    log("尚未检测到 bio/pt 编译表（需在真机模式 Build）· " + e, true);
   }
   selectModel(meta);
-  if (mock) drawAll(samples.length ? samples : preview);
-  else drawAll([]);
+  drawAll(mock ? (samples.length ? samples : preview) : []);
 }
 
 async function refreshModelList() {
   scannedModels = await invoke("scan_models", { root: null });
-  const list = [];
-  if (mock) list.push(["", "★ Built-in PMSM Simulator"]);
-  else list.push(["", "— 选择或拖入 .slx 模型 —"]);
-  for (const m of scannedModels) {
-    list.push([m.path, m.label + (m.has_meta ? (m.irq ? " [IRQ]" : "") : " [未编译]")]);
-  }
+  const list = [[ "", mock ? "★ Built-in PMSM Simulator" : "— 选择或拖入 .slx 模型 —" ]];
+  for (const m of scannedModels) list.push([m.path, m.label + (m.has_meta ? (m.irq ? " [IRQ]" : "") : " [未编译]")]);
   options("modelList", list, path);
   $("modelList").onchange = safe(async () => { await openModelPath($("modelList").value); });
 }
 
-async function switchMode(sim) {
+$("platformMode").onchange = safe(() => work(async () => {
+  const sim = $("platformMode").value === "mock";
   if (mock === sim) return;
   if (connected || port) await request("disconnect");
-  mock = sim; connected = loaded = armedStop = false; port = ""; samples = []; last = "";
+  mock = sim; connected = loaded = running = saving = armedStop = false; port = ""; samples = []; last = "";
   await refreshModelList();
   if (path) await openModelPath(path);
-  else {
-    selectModel(mock ? demo : emptyModel());
-    drawAll(mock ? preview : []);
-  }
+  else { selectModel(mock ? demo : emptyModel()); drawAll(mock ? preview : []); }
   metrics();
-  log(mock ? "Simulator 模式 · 支持直接拖入真实 .slx 改参并运行物理闭环仿真" : "TargetPC1 模式 · 请连接目标机并 Build/Load 模型");
-}
-on("mock", () => work(() => switchMode(true)));
-on("real", () => work(() => switchMode(false)));
+  log(mock ? "切换至 HIL Simulator（离线模拟台架）" : "切换至 TargetPC1 (192.168.7.1) 真机平台");
+}));
 
 on("open", async () => {
   const file = await T.dialog.open({ multiple: false, filters: [{ name: "Simulink 模型", extensions: ["slx"] }] });
   if (!file) return;
+  await openModelPath(file);
   if (!scannedModels.some(m => m.path === file)) {
     scannedModels.unshift({ label: file.split("\\").pop(), name: file.split("\\").pop(), path: file, has_meta: true, irq: false });
-    await refreshModelList();
-  }
-  $("modelList").value = file;
-  await openModelPath(file);
+    options("modelList", [
+      ["", mock ? "★ Built-in PMSM Simulator" : "— 选择或拖入 .slx 模型 —"],
+      ...scannedModels.map(m => [m.path, m.label + (m.has_meta ? (m.irq ? " [IRQ]" : "") : " [未编译]")])
+    ], file);
+  } else $("modelList").value = file;
 });
 
-// ========== 工程控制：Connect / Build(&Load) / Load / Run / Stop(<100rpm) ==========
+// ========== 工程控制：Connect / Build&Load / Load / Start / Stop ==========
 on("connect", () => work(async () => {
   if (connected) {
+    if (running || saving) throw Error("运行或归档期间禁止断开连接，请先安全停机");
     await request("disconnect");
     connected = loaded = running = saving = armedStop = false; port = "";
     log("已断开 TargetPC1");
@@ -870,40 +856,35 @@ on("connect", () => work(async () => {
     log("正在后台无弹窗启动 R2019a 并连接 TargetPC1 …");
     const r = await request("connect");
     connected = true;
-    log("TargetPC1 已连接 · " + r.status);
+    const isRun = /run/i.test(String(r?.status || ""));
+    running = isRun;
+    if (isRun) { locked = true; show("phase", "Running"); }
+    log("TargetPC1 已连接 · " + (r?.status || "ready"));
   }
   renderTable();
 }));
 
 async function doBuild(andLoad) {
   if (!await confirmAction(andLoad ? "Build & Load" : "Build Model", `将运行 init.m 并执行无弹窗 R2019a slbuild：\n${path}`)) return;
-  loaded = false; renderTable();
-  log("Building model via R2019a …");
+  loaded = false; renderTable(); log("Building model via R2019a …");
   await request("inspect_model", { path });
   const r = await request("build_model");
   if (r.generated) selectModel({ ...await invoke("inspect", { path: r.generated }), generated: true });
   if (andLoad) {
     log("Build 完成，正在自动 Load 至 TargetPC1 …");
-    await request("load_app");
-    loaded = true;
-    await readParams(view.pins);
-    renderTable();
-    log("Build & Load 完成，常用参数已回读同步");
-  } else {
-    log("Build 完成");
-  }
+    await request("load_app"); loaded = true;
+    await readParams(view.pins); renderTable();
+    log("Build & Load 完成，常用参数已回读");
+  } else log("Build 完成");
 }
 
 async function doLoadOnly() {
-  if (!await confirmAction("Load Application", `将已编译的 .mldatx 下载至 TargetPC1：\n${model.name}`)) return;
-  loaded = false; renderTable();
-  log("Loading application …");
+  if (!await confirmAction("Load Application", `将已编译 .mldatx 加载至 TargetPC1：\n${model.name}`)) return;
+  loaded = false; renderTable(); log("Loading application …");
   if (!model.generated) await request("inspect_model", { path });
-  await request("load_app");
-  loaded = true;
-  await readParams(view.pins);
-  renderTable();
-  log("Load 完成，常用参数已回读同步");
+  await request("load_app"); loaded = true;
+  await readParams(view.pins); renderTable();
+  log("Load 完成，常用参数已回读");
 }
 
 on("build", () => work(() => doBuild(true)));
@@ -911,30 +892,23 @@ $("buildMore").onclick = ev => { ev.stopPropagation(); $("buildMenu").hidden = !
 on("menuBuildDeploy", () => { $("buildMenu").hidden = true; return work(() => doBuild(true)); });
 on("menuLoadOnly", () => { $("buildMenu").hidden = true; return work(() => doLoadOnly()); });
 
-function openForceDialog() {
-  $("isolated").checked = false;
-  $("force").disabled = true;
-  $("confirmStop").showModal();
-}
+function openForceDialog() { $("isolated").checked = false; $("force").disabled = true; $("confirmStop").showModal(); }
 $("isolated").onchange = () => ($("force").disabled = !$("isolated").checked);
 
 async function doStop(opts = {}) {
-  const r = await request("stop", opts);
-  if (r.armed === true) {
-    armedStop = true; sync();
-    log("已预约安全停机：当前转速 > 100 rpm，待减速至 ≤ 100 rpm 自动停机");
-  } else if (r.armed === false) {
-    armedStop = false; sync();
-    log("已取消预约停机");
-  } else if (r.stopped) {
-    armedStop = false;
-    if (r.had_round) {
-      saving = true; sync();
-      log("目标机已停，正在保存与归档数据 …");
-    } else {
-      running = saving = false; sync();
-      log("目标机已停止（无活动归档批次）");
+  if (saving || stopBusy) return;
+  stopBusy = true; sync();
+  try {
+    const r = await request("stop", opts);
+    if (r.armed === true) { armedStop = true; sync(); log("已预约安全停机：当前转速 > 100 rpm，待减速至 ≤ 100 rpm 自动停机"); }
+    else if (r.armed === false) { armedStop = false; sync(); log("已取消预约停机"); }
+    else if (r.stopped) {
+      armedStop = false;
+      if (r.had_round) { saving = true; sync(); log("目标机已停，正在保存与归档数据 …"); }
+      else { running = saving = false; sync(); log("目标机已停止（无活动归档批次）"); }
     }
+  } finally {
+    stopBusy = false; sync();
   }
 }
 
@@ -949,29 +923,28 @@ on("menuArmStop", () => { $("stopMenu").hidden = true; return doStop({ arm: true
 on("menuCancelArm", () => { $("stopMenu").hidden = true; return doStop({ cancel_arm: true }); });
 on("menuForceStop", () => { $("stopMenu").hidden = true; openForceDialog(); });
 on("armFromDlg", () => { $("confirmStop").close(); return doStop({ arm: true }); });
-on("force", async () => {
-  if (!$("isolated").checked) return;
-  $("confirmStop").close();
-  await doStop({ confirmed: true });
-});
+on("force", async () => { if (!$("isolated").checked) return; $("confirmStop").close(); await doStop({ confirmed: true }); });
 
 on("start", () => work(async () => {
-  if (!mock && !await confirmAction("Run TargetPC1", `${model.name}\n安全转速映射：${$("speed").value || "未映射（维持高速锁定）"}${scope ? "\n示波器测零期间请保持静止。" : ""}`)) return;
-  // Simulator 模式运行前，把当前真实模型里的 P/I 同步给仿真器
+  if (!mock && !await confirmAction("Start TargetPC1", `${model.name}\n安全转速映射：${$("speed").value || "未映射（维持高速锁定）"}${scope ? "\n示波器测零期间请保持静止。" : ""}`)) return;
   if (mock) {
     for (const e of model.params) {
       const m = paramRole(e);
-      if (m.role && params[e.id]?.length) {
-        await request("set_param", { mock: true, index: e.id, value: params[e.id], role: m.role, base: m.base });
-      }
+      if (m.role && params[e.id]?.length) await request("set_param", { mock: true, index: e.id, value: params[e.id], role: m.role, base: m.base });
     }
   }
   samples = []; replaying = false; armedStop = false;
   $("live").classList.add("active"); $("replay").classList.remove("active");
   drawAll(samples); metrics(); locked = true;
-  log(scope && !mock ? "示波器静止测零与预触发布防中 …" : "正在启动实验 …");
+  log(scope && !mock ? "示波器测零与预触发布防中 …" : "正在启动实验 …");
   const gains = scopeChannels.map(ch => scopeGains[ch] || 100);
-  const sigPaths = view.signals.map(item => {
+  const validSigs = view.signals.filter(item => item && model.signals[item.id - 1]);
+  view.signals = validSigs;
+  runSignalDefs = mock ? [] : validSigs.map(item => {
+    const s = model.signals[item.id - 1];
+    return { label: s.name || s.block.split("/").pop(), pane: item.pane };
+  });
+  const sigPaths = validSigs.map(item => {
     const s = model.signals[item.id - 1];
     return s.block + (s.rows * s.cols > 1 ? "/s" + (view.elements[s.id] || 1) : "");
   });
@@ -979,25 +952,27 @@ on("start", () => work(async () => {
     mock, folder, scope, scope_addr: scopeAddr, scope_channels: scopeChannels, gain: gains,
     speed: $("speed").value, tail: $("tail").value, signals: sigPaths
   });
-  last = dir; running = true; renderTable();
-  log("Running · " + dir);
-  show("phase", "Running");
+  last = dir; running = true; renderTable(); renderTree();
+  log("Running · " + dir); show("phase", "Running");
 }));
 
 on("live", () => {
-  replaying = false;
-  $("live").classList.add("active"); $("replay").classList.remove("active");
+  replaying = false; $("live").classList.add("active"); $("replay").classList.remove("active");
   drawAll(samples.length ? samples : (mock ? preview : []));
   show("phase", running ? "Running" : samples.length ? "Done" : mock ? "Preview" : "Idle");
 });
 async function playback(dir) {
   const rows = await request("replay", dir ? { dir } : {});
   if (!rows.length) throw Error("该批次无回放数据");
-  replaying = true;
-  $("replay").classList.add("active"); $("live").classList.remove("active");
-  drawAll(rows); metrics(rows.at(-1));
-  show("phase", "Replay");
-  log("Replay · " + (dir || last));
+  const extraCount = Array.isArray(rows[0]?.extra) ? rows[0].extra.length : 0;
+  if (extraCount > 0 && (!runSignalDefs || runSignalDefs.length !== extraCount)) {
+    runSignalDefs = Array.from({ length: extraCount }, (_, i) => {
+      const s = view.signals[i] ? model.signals[view.signals[i].id - 1] : null;
+      return { label: s ? (s.name || s.block.split("/").pop()) : `Extra #${i + 1}`, pane: view.signals[i]?.pane ?? 1 };
+    });
+  }
+  replaying = true; $("replay").classList.add("active"); $("live").classList.remove("active");
+  drawAll(rows); metrics(rows.at(-1)); show("phase", "Replay"); log("Replay · " + (dir || last));
 }
 on("replay", () => playback(last));
 const pickDir = () => T.dialog.open({ directory: true, multiple: false });
@@ -1005,64 +980,67 @@ on("browse", async () => { const d = await pickDir(); if (d) await playback(d); 
 on("folder", async () => { const d = await pickDir(); if (d) { folder = localStorage.folder = d; log("归档根目录 · " + d); } });
 on("retry", async () => { await request("retry_export"); log("已重新导出 File Scope"); $("retry").hidden = true; });
 
-// ========== 外设设置（DYN-200 & RTM2054） ==========
+// ========== 外设设置 ==========
 options("baud", [9600, 14400, 19200, 38400, 57600, 115200], 19200);
 options("mode", [[3, "模式 3（8 字节）"], [0, "模式 0（6 字节）"]], 3);
-options("td", [0, 1, 2, 3, 4], 2);
-options("sd", [0, 1, 2, 3], 1);
+options("td", [0, 1, 2, 3, 4], 2); options("sd", [0, 1, 2, 3], 1);
 for (let i = 1; i <= 4; i++) options("ch" + i, [[100, "100 mV/A"], [10, "10 mV/A"]], scopeGains[i] || 100);
-
 function updateTrigHint() {
   const en = [1, 2, 3, 4].filter(i => $("en" + i).checked);
   const idle = [1, 2, 3, 4].find(i => !en.includes(i));
-  show("trigHint", en.length >= 1 && en.length <= 3 && idle
-    ? `已选 CH${en.join("/")} · 闲置触发源：CH${idle} (15 V)` : "请勾选 1–3 个通道");
+  show("trigHint", en.length >= 1 && en.length <= 3 && idle ? `已选 CH${en.join("/")} · 闲置触发源：CH${idle} (15 V)` : "请勾选 1–3 个通道");
 }
 for (let i = 1; i <= 4; i++) $("en" + i).onchange = updateTrigHint;
 async function fillPorts() { options("port", [["", "关闭"], ...(mock ? [] : await invoke("ports"))], port); }
 on("refreshPorts", fillPorts);
-on("devices", async () => {
-  await fillPorts();
-  $("scopeAddr").value = scopeAddr;
-  $("autoScope").checked = scope;
-  for (let i = 1; i <= 4; i++) {
-    $("en" + i).checked = scopeChannels.includes(i);
-    $("ch" + i).value = String(scopeGains[i] || 100);
-  }
-  updateTrigHint();
-  $("device").showModal();
-});
+const openDevices = async () => {
+  await fillPorts(); $("scopeAddr").value = scopeAddr; $("autoScope").checked = scope;
+  for (let i = 1; i <= 4; i++) { $("en" + i).checked = scopeChannels.includes(i); $("ch" + i).value = String(scopeGains[i] || 100); }
+  updateTrigHint(); $("device").showModal();
+};
+on("devices", openDevices); on("devices2", openDevices);
 on("apply", async () => {
   const en = [1, 2, 3, 4].filter(i => $("en" + i).checked);
   if (en.length < 1 || en.length > 3) throw Error("示波器须启用 1–3 个通道");
   const nextPort = $("port").value;
-  if (!mock) {
-    await request("meter", { port: nextPort, cfg: Object.fromEntries(["baud", "mode", "td", "sd"].map(k => [k, +$(k).value])) });
-  }
+  if (!mock) await request("meter", { port: nextPort, cfg: Object.fromEntries(["baud", "mode", "td", "sd"].map(k => [k, +$(k).value])) });
   port = nextPort; scope = $("autoScope").checked;
   scopeAddr = localStorage.scopeAddr = $("scopeAddr").value.trim() || "192.168.8.2:5025";
   scopeChannels = en; localStorage.scopeChannels = JSON.stringify(scopeChannels);
   for (let i = 1; i <= 4; i++) scopeGains[i] = +$("ch" + i).value;
   localStorage.scopeGains = JSON.stringify(scopeGains);
-  $("device").close(); sync();
-  log("外设采集配置已应用");
+  $("device").close(); sync(); log("外设采集配置已应用");
 });
 
 // ========== 在线更新 ==========
-let updater;
+let updater = null, checkingUpdate = false;
+function releaseUpdater() {
+  if (updater && typeof updater.close === "function") updater.close().catch(() => {});
+  updater = null;
+}
+$("update").addEventListener("close", () => {
+  if ($("update").returnValue !== "installing") releaseUpdater();
+});
 async function checkUpdate(silent) {
+  if (checkingUpdate || $("update").open) return;
+  checkingUpdate = true;
   try {
     if (!silent) log("Checking GitHub Releases …");
-    updater = await T.updater.check({ timeout: 12000 });
-    if (!updater) { if (!silent) log("当前已是最新版本 (v0.2.0)"); return; }
+    const next = await T.updater.check({ timeout: 12000 });
+    if (!next) { if (!silent) log("当前已是最新版本 (v0.3.0)"); return; }
+    if ($("update").open) { if (typeof next.close === "function") next.close().catch(() => {}); return; }
+    releaseUpdater();
+    updater = next;
     show("version", "Speedgoat 上位机 v" + updater.version);
-    show("notes", updater.body || "发现新版本，点击下方按钮覆盖安装。");
+    show("notes", updater.body || "发现新版本，点击下方按钮自动更新并重启。");
     if (!running && !pending && !saving) $("update").showModal();
   } catch (e) { if (!silent) log("更新检查失败 · " + e, true); }
+  finally { checkingUpdate = false; }
 }
 on("updates", () => checkUpdate(false));
 on("install", () => work(async () => {
-  if (running || saving) return;
+  if (running || saving || !updater) return;
+  $("update").returnValue = "installing";
   let total = 0, bytes = 0; const bar = $("progress");
   try {
     await updater.downloadAndInstall(e => {
@@ -1072,13 +1050,14 @@ on("install", () => work(async () => {
       if (e.event === "Finished") bar.value = 100;
     });
     await T.process.relaunch();
-  } catch (e) { show("notes", String(e)); }
+  } catch (e) { $("update").returnValue = "no"; show("notes", String(e)); }
 }));
 
-// ========== 启动初始化与事件监听 ==========
+// ========== 启动初始化 ==========
 let paint = false;
 async function init() {
   await invoke("trace", { stage: "init" });
+  applyTheme(theme);
   initSplitters();
   await refreshModelList();
   selectModel(demo);
@@ -1090,65 +1069,63 @@ async function init() {
     if (!scannedModels.some(m => m.path === dropped)) {
       scannedModels.unshift({ label: dropped.split("\\").pop(), name: dropped.split("\\").pop(), path: dropped, has_meta: true, irq: false });
       options("modelList", [
-        mock ? ["", "★ Built-in PMSM Simulator"] : ["", "— 选择或拖入 .slx 模型 —"],
+        ["", mock ? "★ Built-in PMSM Simulator" : "— 选择或拖入 .slx 模型 —"],
         ...scannedModels.map(m => [m.path, m.label + (m.has_meta ? (m.irq ? " [IRQ]" : "") : " [未编译]")])
       ], dropped);
-    } else {
-      $("modelList").value = dropped;
-    }
+    } else $("modelList").value = dropped;
   }));
 
   await T.event.listen("samples", ({ payload: batch }) => {
+    if (!Array.isArray(batch) || !batch.length) return;
     samples.push(...batch);
     const p = batch.at(-1);
     metrics(p);
-    const lock = !(Number.isFinite(p.rpm) ? Math.abs(p.rpm) <= 100 : !!p.tail);
+    const lock = !(Number.isFinite(p.rpm) && Math.abs(p.rpm) <= 100);
     if (locked !== lock) { locked = lock; sync(); }
     if (mock) show("phase", p.t < 2 ? "Align" : p.t < 3 ? "Accel" : p.t < 5 ? "No-Load" : p.t < 7 ? "Load Step" : p.t < 10 ? "1000 rpm" : "Decel");
     if (!paint && !replaying) {
       paint = true;
       requestAnimationFrame(() => {
-        paint = false;
-        data = samples;
+        paint = false; data = samples;
         for (let k = 0; k < 3; k++) if (charts[k]) charts[k].setData(colsFor(samples, paneSeries[k]));
       });
     }
   });
   await T.event.listen("armed_triggered", ({ payload: rpm }) => {
     armedStop = false; saving = true; sync();
-    log(`转速已降至 ${Number(rpm).toFixed(1)} rpm（≤100 rpm），预约安全停机已自动触发`);
+    log(`转速降至 ${Number(rpm).toFixed(1)} rpm（≤100 rpm），预约安全停机已自动触发`);
   });
   await T.event.listen("fault", ({ payload }) => {
     locked = true;
-    if (String(payload).includes("已断开")) connected = loaded = running = saving = armedStop = false;
+    if (String(payload).includes("已断开")) {
+      connected = loaded = running = saving = armedStop = false;
+      show("phase", "Link Lost");
+    }
     sync(); log(payload, true);
   });
   await T.event.listen("saving", () => { saving = true; sync(); show("phase", "Saving"); });
   await T.event.listen("saved", ({ payload: r }) => {
-    running = saving = armedStop = false; sync(); renderTable();
+    running = saving = armedStop = false; sync(); renderTable(); renderTree();
     show("phase", r.errors.length ? "Partial" : "Saved");
-    $("confirmStop").close();
-    $("retry").hidden = mock || !r.errors.length;
+    $("confirmStop").close(); $("retry").hidden = mock || !r.errors.length;
     log((r.errors.length ? r.errors.join(" · ") : "批次已归档") + " · " + r.dir, !!r.errors.length);
   });
 
   preview = await invoke("preview");
   const state = await invoke("ready");
   if (state.preview_model) {
+    await openModelPath(state.preview_model);
     if (!scannedModels.some(m => m.path === state.preview_model)) {
       scannedModels.unshift({ label: state.preview_model.split("\\").pop(), name: state.preview_model.split("\\").pop(), path: state.preview_model, has_meta: true, irq: true });
-      await refreshModelList();
-    }
-    $("modelList").value = state.preview_model;
-    await openModelPath(state.preview_model);
-    drawAll(preview);
-    metrics(preview[Math.floor(preview.length * 0.65)]);
-    show("phase", "Preview");
-  } else {
-    drawAll(preview);
-    metrics(preview[Math.floor(preview.length * 0.65)]);
-    show("phase", "Preview");
+      options("modelList", [
+        ["", mock ? "★ Built-in PMSM Simulator" : "— 选择或拖入 .slx 模型 —"],
+        ...scannedModels.map(m => [m.path, m.label + (m.has_meta ? (m.irq ? " [IRQ]" : "") : " [未编译]")])
+      ], state.preview_model);
+    } else $("modelList").value = state.preview_model;
   }
+  drawAll(preview);
+  metrics(preview[Math.floor(preview.length * 0.68)]);
+  show("phase", "Preview");
   if (!state.smoke && !state.preview_model) checkUpdate(true);
 }
 

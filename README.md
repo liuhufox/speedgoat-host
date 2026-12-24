@@ -3,7 +3,7 @@
 面向 Speedgoat 实时目标机（MATLAB R2019a / Simulink Real-Time）半实物电机实验台架的原生桌面总控软件，基于 **Rust + Tauri v2 + WebView2 + 内嵌 uPlot** 构建。
 
 **作者**：高晨皓  
-**当前版本**：`v0.2.0`（2026-12-24）
+**当前版本**：`v0.3.0`（2026-12-24）
 
 ---
 
@@ -24,7 +24,7 @@
 
 ## 安装与使用
 
-- **直接安装（推荐）**：前往本仓库 [Releases](https://github.com/liuhufox/speedgoat-host/releases) 下载 `SpeedgoatHost_0.2.0_x64-setup.exe` 安装运行（仅约 `2 MB`，支持后续在线一键更新）。
+- **直接安装（推荐）**：前往本仓库 [Releases](https://github.com/liuhufox/speedgoat-host/releases) 下载 `SpeedgoatHost_0.3.0_x64-setup.exe` 安装运行（仅约 `2 MB`，支持后续在线一键更新）。
 - **便携单文件**：也可直接下载单文件 `SpeedgoatHost.exe`（约 `5.6 MB`），拷至任意 Windows 10/11 电脑双击运行。
 
 ### 从源码构建

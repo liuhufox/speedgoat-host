@@ -132,7 +132,7 @@ while true
                     if strcmpi(statusNow(),'running')
                         [rpm,tail]=measure();
                         forced=isfield(q,'confirmed')&&islogical(q.confirmed)&&isscalar(q.confirmed)&&q.confirmed;
-                        safe=(isscalar(rpm)&&isfinite(rpm)&&abs(rpm)<=100)||(isempty(rpmPath)&&isempty(rpm)&&tail);
+                        safe=isscalar(rpm)&&isfinite(rpm)&&abs(rpm)<=100;
                         assert(forced||safe,'STOP_LOCKED: CPLD active short circuit risk');
                         if realMode
                             stop(tg);
