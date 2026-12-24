@@ -1,0 +1,129 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod bridge;
+mod dyn200;
+mod engine;
+mod mat_v5;
+mod mock_bench;
+mod model;
+mod rtm;
+use serde_json::{json, Value};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tauri::{Emitter, Manager, State};
+type Res<T> = Result<T, String>;
+#[tauri::command]
+fn trace(stage:String){
+    if std::env::args().any(|s|s=="--smoke-test"){
+        use std::io::Write;
+        if let Ok(mut f)=std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("sg-smoke.log")){
+            let _=writeln!(f,"{} {}",std::process::id(),stage);
+        }
+    }
+}
+#[tauri::command]
+fn inspect(path: String) -> Res<model::Model> {
+    model::read(&PathBuf::from(path))
+}
+#[tauri::command]
+fn scan_models(root: Option<String>) -> Vec<model::ModelItem> {
+    model::scan(root.as_deref().map(Path::new))
+}
+#[tauri::command]
+fn ports() -> Res<Vec<String>> {
+    serialport::available_ports()
+        .map(|p| p.into_iter().map(|s| s.port_name).collect())
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn preview() -> Vec<mock_bench::Point> {
+    let mut b=mock_bench::Bench::new([1.,1.]);
+    (0..1350).map(|_|b.step()).collect()
+}
+#[tauri::command]
+fn ready(window: tauri::WebviewWindow) -> Res<Value> {
+    trace("ready".into());
+    let smoke = std::env::args().any(|s| s == "--smoke-test");
+    if smoke {
+        let app = window.app_handle().clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(2800));
+            app.exit(0)
+        });
+    } else {
+        window.show().map_err(|e| e.to_string())?
+    }
+    Ok(json!({"smoke":smoke}))
+}
+#[tauri::command]
+async fn control(
+    cmd: String,
+    q: Value,
+    host: State<'_, engine::Shared>,
+    app: tauri::AppHandle,
+) -> Res<Value> {
+    let state = host.inner().clone();
+    let default = app
+        .path()
+        .document_dir()
+        .unwrap_or_else(|_| std::env::temp_dir())
+        .join("Speedgoat");
+    tauri::async_runtime::spawn_blocking(move || {
+        state
+            .lock()
+            .map_err(|_| "连接状态不可用")?
+            .command(&cmd, q, default)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+fn main() {
+    if std::env::args().any(|s|s=="--smoke-test"){
+        std::panic::set_hook(Box::new(|e| trace(e.to_string())));
+    }
+    trace("main".into());
+    let shared = Arc::new(Mutex::new(engine::Host::new()));
+    tauri::Builder::default()
+        .manage(shared.clone())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .invoke_handler(tauri::generate_handler![inspect, scan_models, ports, control, preview, ready, trace])
+        .on_page_load(|_,payload|trace(format!("{:?}",payload.event())))
+        .setup(move |app| {
+            trace("setup".into());
+            let window=tauri::WebviewWindowBuilder::from_config(app.handle(),&app.config().app.windows[0]).and_then(|b|b.build());
+            if let Err(e)=window{
+                trace(format!("WebView2: {e}"));
+                if !std::env::args().any(|s|s=="--smoke-test"){
+                    let _=std::fs::write(std::env::temp_dir().join("SpeedgoatHost-startup.log"), e.to_string());
+                }
+                app.handle().exit(2);
+                return Ok(())
+            }
+            engine::start(shared, app.handle().clone());
+            Ok(())
+        })
+        .on_window_event(|win, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let state = win.state::<engine::Shared>();
+                if state.try_lock().map(|s| s.busy).unwrap_or(true) {
+                    api.prevent_close();
+                    let _ = win.emit("fault", "运行或归档中，已阻止关闭");
+                }
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("启动失败")
+}
+#[cfg(test)]
+fn test_dir(s: &str) -> PathBuf {
+    let p = std::env::var_os("SG_TEST_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("SpeedgoatHost-tests"))
+        .join(s);
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}

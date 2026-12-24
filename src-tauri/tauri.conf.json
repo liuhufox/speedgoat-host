@@ -1,0 +1,24 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Speedgoat 上位机",
+  "mainBinaryName": "SpeedgoatHost",
+  "version": "0.1.0",
+  "identifier": "cn.gaochenhao.speedgoat-host",
+  "build": { "frontendDist": "../ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {"label":"main","create":false,"title":"Speedgoat 上位机","width":1340,"height":840,"minWidth":1040,"minHeight":690,"center":true,"backgroundColor":"#0b1017","visible":false}
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost",
+      "capabilities":[{"identifier":"desktop","windows":["main"],"permissions":["core:default","core:window:allow-show","dialog:allow-open","process:allow-restart","updater:default"]}]
+    }
+  },
+  "bundle": { "active":true,"useLocalToolsDir":true,"targets":["nsis"],"icon":["icons/icon.ico"],"createUpdaterArtifacts":true,
+    "windows":{"nsis":{"installMode":"currentUser","languages":["SimpChinese"],"compression":"lzma"}}
+  },
+  "plugins": {"updater":{"pubkey":"dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEIxQjVDQUFDNzUyRURFMTQKUldRVTNpNTFyTXExc1VIM2FHS2ZMYmJIVVNwc3BpcEVyTW1FOWwrYlk4ZnFVaEVUTHZXZWFDeGUK",
+    "endpoints":["https://github.com/liuhufox/speedgoat-host/releases/latest/download/latest.json"],
+    "windows":{"installMode":"passive"}}}
+}

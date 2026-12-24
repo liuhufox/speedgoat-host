@@ -1,0 +1,30 @@
+[package]
+name = "speedgoat-host"
+version = "0.1.0"
+edition = "2021"
+authors = ["高晨皓"]
+default-run = "SpeedgoatHost"
+
+[[bin]]
+name = "SpeedgoatHost"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serialport = { version = "4", default-features = false }
+chrono = "0.4"
+
+[profile.release]
+opt-level = "s"
+strip = true
+lto = "thin"
+codegen-units = 8
+panic = "abort"
