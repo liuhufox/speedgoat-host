@@ -109,8 +109,8 @@ while true
                     if realMode
                         if ~isempty(rpmPath)
                             leaf=lower(regexp(rpmPath,'[^/]+$','match','once'));
-                            assert(~isempty(regexp(leaf,'(n_meas|speed_meas|rpm_meas|n_fb|speed_fb|speed_rpm)','once')) && isempty(regexp(leaf,'(ref|target|cmd|err|duty|abort|state|fault|enable|flag|reset)','once')), ...
-                                'Speed safety signal must be a measured mechanical rpm channel');
+                            assert(~isempty(regexp(leaf,'^(n_meas|speed_meas|rpm_meas|n_fb|speed_fb|speed_rpm|n_act|omega_rpm)$','once')), ...
+                                'Speed safety signal must be a verified measured mechanical rpm channel');
                             assert(isscalar(getsignal(tg,rpmPath)),'Speed must be scalar');
                         end
                         if ~isempty(tailPath),assert(isscalar(getsignal(tg,tailPath)),'Tail must be scalar');end

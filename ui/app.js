@@ -80,24 +80,104 @@ document.addEventListener("click", ev => {
     $("buildMenu").hidden = true;
     $("stopMenu").hidden = true;
   }
+  if (!ev.target.closest(".settings-wrap")) {
+    $("settingsMenu").hidden = true;
+  }
 });
 
 function safeJsonParse(raw, fallback) {
   try { const v = JSON.parse(raw); return v == null ? fallback : v; } catch { return fallback; }
 }
+
+// ========== 中英双语国际化（默认简体中文，Settings → Language 一键切换） ==========
+let lang = localStorage.sgLang === "en" ? "en" : "zh";
+let currentPhase = "Preview";
+function t(key, vars = {}) {
+  const dict = (window.SG_I18N && window.SG_I18N[lang]) || (window.SG_I18N && window.SG_I18N.zh) || {};
+  let s = dict[key] ?? (window.SG_I18N?.zh?.[key]) ?? key;
+  for (const [k, v] of Object.entries(vars)) s = s.replaceAll(`{${k}}`, String(v));
+  return s;
+}
+function setPhase(phaseKey) {
+  currentPhase = phaseKey;
+  show("phase", t("phase." + phaseKey));
+}
+
 // ========== 双主题切换（Engineering Dark / ControlDesk Classic Light） ==========
 let theme = localStorage.sgTheme || "dark";
 function applyTheme(next) {
   theme = localStorage.sgTheme = next;
   document.documentElement.setAttribute("data-theme", theme);
-  show("themeToggle", theme === "dark" ? "☀ Light Theme" : "☾ Dark Theme");
   $("btnDark")?.classList.toggle("active", theme === "dark");
   $("btnLight")?.classList.toggle("active", theme === "light");
+  show("chkThemeDark", theme === "dark" ? "✓" : "");
+  show("chkThemeLight", theme === "light" ? "✓" : "");
   if (charts[0]) drawAll(data, true);
 }
-on("themeToggle", () => applyTheme(theme === "dark" ? "light" : "dark"));
 on("btnDark", () => applyTheme("dark"));
 on("btnLight", () => applyTheme("light"));
+
+function applyLang(next, announce = false) {
+  lang = localStorage.sgLang = next === "en" ? "en" : "zh";
+  document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+  document.title = t("app.title");
+  document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = t(el.dataset.i18n); });
+  document.querySelectorAll("[data-i18n-title]").forEach(el => { el.title = t(el.dataset.i18nTitle); });
+  document.querySelectorAll("[data-i18n-placeholder]").forEach(el => { el.placeholder = t(el.dataset.i18nPlaceholder); });
+  $("btnLangZh")?.classList.toggle("active", lang === "zh");
+  $("btnLangEn")?.classList.toggle("active", lang === "en");
+  show("chkLangZh", lang === "zh" ? "✓" : "");
+  show("chkLangEn", lang === "en" ? "✓" : "");
+
+  const platVal = $("platformMode").value || "mock";
+  options("platformMode", [["mock", t("opt.platMock")], ["real", t("opt.platReal")]], platVal);
+  const modeVal = $("mode").value || "3";
+  options("mode", [[3, t("opt.mode3")], [0, t("opt.mode0")]], modeVal);
+  if ($("modelList").options.length) {
+    $("modelList").options[0].text = mock ? t("opt.builtinDemo") : t("opt.selectModel");
+  }
+  if ($("speed").options.length) $("speed").options[0].text = t("opt.speedNone");
+  if ($("tail").options.length) $("tail").options[0].text = t("opt.tailNone");
+  if ($("port").options.length && $("port").options[0].value === "") $("port").options[0].text = t("opt.portOff");
+
+  setPhase(currentPhase);
+  if (model && view) {
+    show("appMetaText", t("meta.summary", { sig: model.signals.length, par: model.params.length, irq: model.irq ? " · IRQ" : "" }));
+    renderTree();
+    renderRecipeTab();
+    if ($("paramBody").children.length) {
+      $("paramBody").querySelectorAll(".btn-write").forEach(b => { b.textContent = t("btn.write"); });
+      $("paramBody").querySelectorAll("tr[data-pid]").forEach(tr => {
+        const id = Number(tr.dataset.pid);
+        const st = tr.querySelector(".st-ok, .st-idle");
+        if (st) st.textContent = syncedIds.has(id) ? t("st.synced") : ((mock || loaded) ? t("st.ready") : t("st.locked"));
+      });
+    } else {
+      renderTable();
+    }
+  }
+  updateTrigHint();
+  updateMeasureText();
+  sync();
+  if (charts[0]) drawAll(data, true);
+  if (announce) log(t("log.langSwitched"));
+}
+
+$("settingsBtn").onclick = ev => {
+  ev.stopPropagation();
+  $("buildMenu").hidden = true;
+  $("stopMenu").hidden = true;
+  $("settingsMenu").hidden = !$("settingsMenu").hidden;
+};
+on("menuLangZh", () => { $("settingsMenu").hidden = true; applyLang("zh", true); });
+on("menuLangEn", () => { $("settingsMenu").hidden = true; applyLang("en", true); });
+on("btnLangZh", () => applyLang("zh", true));
+on("btnLangEn", () => applyLang("en", true));
+on("menuThemeDark", () => { $("settingsMenu").hidden = true; applyTheme("dark"); });
+on("menuThemeLight", () => { $("settingsMenu").hidden = true; applyTheme("light"); });
+on("menuDaq", async () => { $("settingsMenu").hidden = true; await openDevices(); });
+on("menuFolder", async () => { $("settingsMenu").hidden = true; const d = await pickDir(); if (d) { folder = localStorage.folder = d; log((lang === "zh" ? "归档根目录 · " : "Archive Dir · ") + d); } });
+on("menuUpdate", () => { $("settingsMenu").hidden = true; return checkUpdate(false); });
 
 // ========== 可拖拽分栏分隔条 ==========
 function initSplitters() {
@@ -171,11 +251,11 @@ let measuring = false, cursors = [];
 
 function sync() {
   const busy = running || saving || pending;
-  for (const k of ["open", "modelList", "platformMode", "devices", "devices2", "speed", "tail", "install", "replay", "browse", "folder", "retry", "btnClearSigs"]) {
+  for (const k of ["open", "modelList", "platformMode", "devices", "devices2", "speed", "tail", "install", "replay", "browse", "folder", "retry", "btnClearSigs", "menuDaq", "menuFolder", "menuUpdate"]) {
     if ($(k)) $(k).disabled = busy;
   }
   $("connect").disabled = pending || mock || running || saving;
-  show("connectLabel", connected ? "Disconnect" : "Connect");
+  show("connectLabel", connected ? t("btn.disconnect") : t("btn.connect"));
   $("build").disabled = $("buildMore").disabled = busy || mock || !path || !connected;
   $("start").disabled = busy || (!mock && !loaded);
   $("stop").disabled = (!running && (!connected || mock)) || saving || stopBusy;
@@ -185,19 +265,19 @@ function sync() {
   $("readPinned").hidden = mock || !loaded;
 
   $("stop").classList.toggle("armed", armedStop && running);
-  show("stopLabel", armedStop && running ? "Wait ≤100" : "Stop");
+  show("stopLabel", armedStop && running ? t("btn.waitStop") : t("btn.stop"));
   $("armBadge").hidden = !(armedStop && running);
   $("menuCancelArm").hidden = !armedStop;
   $("lamp").className = "led" + (running ? " on" : "");
 
   const online = mock || connected;
   $("connDot").className = "led" + (online ? " on" : "");
-  show("connText", mock ? "Simulator Ready" : (loaded ? "TargetPC1 Loaded" : connected ? "TargetPC1 Online" : "Disconnected"));
-  show("modelTag", mock ? (path ? "SLX·SIM" : "SIM") : (loaded ? "LOADED" : connected ? "ONLINE" : "OFFLINE"));
-  show("dyn", mock ? "Sim 100Hz" : (port || "Off"));
-  show("rtm", mock ? "Sim CH2/3/4" : (scope ? `CH${scopeChannels.join("/")}` : "Off"));
-  show("slrt", mock ? "Simulator" : (connected ? "R2019a" : "Offline"));
-  show("daqDynInfo", mock ? "Sim 100 Hz (Passive 8N1)" : (port ? `${port} · Connected` : "未连接"));
+  show("connText", mock ? t("conn.simReady") : (loaded ? t("conn.loaded") : connected ? t("conn.online") : t("conn.offline")));
+  show("modelTag", mock ? (path ? t("tag.slxSim") : t("tag.sim")) : (loaded ? t("tag.loaded") : connected ? t("tag.online") : t("tag.offline")));
+  show("dyn", mock ? t("dyn.sim") : (port || t("dyn.off")));
+  show("rtm", mock ? t("rtm.sim") : (scope ? `CH${scopeChannels.join("/")}` : t("rtm.off")));
+  show("slrt", mock ? t("slrt.sim") : (connected ? "R2019a" : t("slrt.offline")));
+  show("daqDynInfo", mock ? t("daq.dynSim") : (port ? t("daq.dynConn", { port }) : t("daq.dynNone")));
   show("daqRtmInfo", `${scopeAddr} · CH${scopeChannels.join("/")} DCL`);
   show("sbModel", model.name);
 
@@ -271,14 +351,13 @@ function selectModel(m) {
   const speedPaths = scalarSignals
     .filter(e => {
       const leaf = (e.block.split("/").pop() || e.name || "").toLowerCase();
-      return /(n_meas|speed_meas|rpm_meas|n_fb|speed_fb|speed_rpm)/.test(leaf)
-        && !/(ref|target|cmd|err|duty|abort|state|fault|enable|flag|reset)/.test(leaf);
+      return /^(n_meas|speed_meas|rpm_meas|n_fb|speed_fb|speed_rpm|n_act|omega_rpm)$/.test(leaf);
     })
     .map(e => [e.block, e.block.split("/").pop() + " · " + e.id]);
   const tailPaths = scalarSignals.map(e => [e.block, e.block.split("/").pop() + " · " + e.id]);
   if (view.speed && !speedPaths.some(([p]) => p === view.speed)) view.speed = speedSig?.block || "";
-  options("speed", [["", "未映射（始终安全锁定）"], ...speedPaths], view.speed);
-  options("tail", [["", "未映射"], ...tailPaths], view.tail);
+  options("speed", [["", t("opt.speedNone")], ...speedPaths], view.speed);
+  options("tail", [["", t("opt.tailNone")], ...tailPaths], view.tail);
   for (const k of ["speed", "tail"]) {
     $(k).title = $(k).value;
     $(k).onchange = () => { view[k] = $(k).title = $(k).value; persist(); };
@@ -295,7 +374,7 @@ function selectModel(m) {
     }
   }
 
-  show("appMetaText", `${m.signals.length} Signals · ${m.params.length} Params${m.irq ? " · IRQ" : ""}`);
+  show("appMetaText", t("meta.summary", { sig: m.signals.length, par: m.params.length, irq: m.irq ? " · IRQ" : "" }));
   show("sigCount", m.signals.length);
   show("paramCount", m.params.length);
   show("pinCount", view.pins.length);
@@ -304,7 +383,7 @@ function selectModel(m) {
 
 // ========== 左侧 Variable Browser + ControlDesk 拖拽连线 ==========
 function buildSubsystemTree() {
-  const root = { name: "All Subsystems", prefix: "", count: model.params.length, children: new Map() };
+  const root = { name: t("st.allSubsystems"), prefix: "", count: model.params.length, children: new Map() };
   let wsCount = 0;
   for (const p of model.params) {
     if (!p.block) { wsCount++; continue; }
@@ -360,7 +439,7 @@ function renderTree() {
         if (it) { it.pane = +sel.value; persist(); drawAll(data); }
       };
     }
-    if (!frag.childNodes.length) make("div", frag, "没有匹配的信号", "tree-node");
+    if (!frag.childNodes.length) make("div", frag, t("st.noSignal"), "tree-node");
     body.append(frag);
     return;
   }
@@ -480,7 +559,7 @@ function fmtCompact(arr) {
 function renderRecipeTab() {
   const box = $("recipeBody"); box.replaceChildren();
   const rows = model.init || [];
-  if (!rows.length) { make("div", box, "未检测到 init.m 配方文件", "td-path"); return; }
+  if (!rows.length) { make("div", box, t("st.noRecipe"), "td-path"); return; }
   for (const [k, v] of rows) {
     const item = make("div", box, null, "recipe-item");
     make("span", item, k); make("span", item, v).title = v;
@@ -543,6 +622,7 @@ function renderTable() {
     if (++count > 200 && !q) break;
 
     const tr = make("tr", frag);
+    tr.dataset.pid = String(e.id);
     const tdStar = make("td", tr, null, "col-star");
     const pin = view.pins.includes(e.id);
     const star = make("button", tdStar, pin ? "★" : "☆", "star" + (pin ? " pinned" : ""));
@@ -558,13 +638,13 @@ function renderTable() {
     const curVals = params[e.id] || [];
     let getVals;
     const tdAct = make("td", tr);
-    const stSpan = make("span", tdAct, syncedIds.has(e.id) ? "✓ Synced" : (canWrite ? "Ready" : "Locked"), syncedIds.has(e.id) ? "st-ok" : "st-idle");
+    const stSpan = make("span", tdAct, syncedIds.has(e.id) ? t("st.synced") : (canWrite ? t("st.ready") : t("st.locked")), syncedIds.has(e.id) ? "st-ok" : "st-idle");
 
     const doCommit = safe(async () => {
       const vals = getVals();
       if (vals.length !== total || !vals.every(Number.isFinite)) throw Error(`${e.name} 需要填全 ${total} 个有效数字`);
       await writeParam(e.id, vals);
-      stSpan.textContent = "✓ Synced"; stSpan.className = "st-ok";
+      stSpan.textContent = t("st.synced"); stSpan.className = "st-ok";
     });
 
     if (total > 1 && total <= 12) {
@@ -591,17 +671,18 @@ function renderTable() {
     } else {
       const inp = make("input", wrap);
       inp.value = curVals.join(" ");
-      inp.placeholder = total === 1 ? "数值" : "空格分隔";
+      inp.placeholder = total === 1 ? (lang === "en" ? "Value" : "数值") : (lang === "en" ? "Space-separated" : "空格分隔");
       inp.disabled = !canWrite;
       inp.onkeydown = ev => { if (ev.key === "Enter") doCommit(); };
       getVals = () => inp.value.trim().split(/[\s,，;]+/).filter(Boolean).map(Number);
     }
-    const wBtn = make("button", wrap, "Set", "btn-write");
+    const wBtn = make("button", wrap, t("btn.write"), "btn-write");
     wBtn.disabled = !canWrite; wBtn.onclick = doCommit;
   }
   if (!frag.childNodes.length) {
     const tr = make("tr", frag);
-    make("td", tr, "无匹配参数", "td-path").colSpan = 7;
+    tr.dataset.pid = String(e.id);
+    make("td", tr, t("st.noParam"), "td-path").colSpan = 7;
   }
   tbody.append(frag);
 }
@@ -676,6 +757,7 @@ function drawAll(rows, preserveUi = false) {
   const prevCursors = preserveUi ? cursors.slice() : [];
   const prevMeasureIdx = preserveUi ? +($("measureSeries")?.value || 0) : 0;
   const prevVis = preserveUi ? charts.map(c => c ? c.series.slice(1).map(s => s.show) : null) : [];
+  const prevX = preserveUi ? charts.map(c => (c && Number.isFinite(c.scales?.x?.min) && Number.isFinite(c.scales?.x?.max)) ? [c.scales.x.min, c.scales.x.max] : null) : [];
   data = rows; cursors = prevCursors;
   paneSeries = buildPaneDefs();
   allSeriesMeta = [];
@@ -718,6 +800,7 @@ function drawAll(rows, preserveUi = false) {
     };
     const u = new uPlot(opts, colsFor(rows, defs), box);
     charts[p] = u;
+    if (preserveUi && prevX[p]) u.setScale("x", { min: prevX[p][0], max: prevX[p][1] });
     defs.forEach((d, idx) => {
       allSeriesMeta.push({ label: `Plot ${p + 1} · ${d.label}`, get: d.get });
       const btn = make("button", leg);
@@ -752,10 +835,10 @@ function drawMarkers(u) {
 }
 
 function updateMeasureText() {
-  if (!measuring) { show("delta", "拖选任意子图同步缩放 X 轴，双击复位；点 Ribbon「Cursors」放置 A/B 游标计算 Mean / RMS / Pk-Pk"); return; }
+  if (!measuring) { show("delta", t("meas.idle")); return; }
   const [iA, iB] = cursors; const a = data[iA], b = data[iB]; const m = allSeriesMeta[+$("measureSeries").value || 0];
-  if (!a) { show("delta", "在任意子图波形上点击放置游标 A 和 B"); return; }
-  if (!b) { show("delta", `A = ${a.t.toFixed(3)} s · 请点击放置游标 B`); return; }
+  if (!a) { show("delta", t("meas.pick")); return; }
+  if (!b) { show("delta", t("meas.pickB", { t: a.t.toFixed(3) })); return; }
   if (!m) return;
   const lo = Math.min(iA, iB), hi = Math.max(iA, iB);
   let sum = 0, sq = 0, cnt = 0, mn = Infinity, mx = -Infinity;
@@ -802,7 +885,9 @@ async function openModelPath(file) {
     if (seq !== loadSeq) return;
     path = file; loaded = false;
     const filled = meta.params.filter(p => p.default_val?.length).length;
-    log(`已加载 ${meta.name}：${meta.signals.length} 信号 / ${meta.params.length} 参数（提取 ${filled} 项真实初值）`);
+    log(lang === "en"
+      ? `Loaded ${meta.name}: ${meta.signals.length} signals / ${meta.params.length} params (${filled} defaults extracted)`
+      : `已加载 ${meta.name}：${meta.signals.length} 信号 / ${meta.params.length} 参数（提取 ${filled} 项真实初值）`);
   } catch (e) {
     if (seq !== loadSeq) return;
     path = file; loaded = false; meta = emptyModel(file.split("\\").pop());
@@ -814,7 +899,7 @@ async function openModelPath(file) {
 
 async function refreshModelList() {
   scannedModels = await invoke("scan_models", { root: null });
-  const list = [[ "", mock ? "★ Built-in PMSM Simulator" : "— 选择或拖入 .slx 模型 —" ]];
+  const list = [[ "", mock ? t("opt.builtinDemo") : t("opt.selectModel") ]];
   for (const m of scannedModels) list.push([m.path, m.label + (m.has_meta ? (m.irq ? " [IRQ]" : "") : " [未编译]")]);
   options("modelList", list, path);
   $("modelList").onchange = safe(async () => { await openModelPath($("modelList").value); });
@@ -858,7 +943,7 @@ on("connect", () => work(async () => {
     connected = true;
     const isRun = /run/i.test(String(r?.status || ""));
     running = isRun;
-    if (isRun) { locked = true; show("phase", "Running"); }
+    if (isRun) { locked = true; setPhase("Running"); }
     log("TargetPC1 已连接 · " + (r?.status || "ready"));
   }
   renderTable();
@@ -888,7 +973,7 @@ async function doLoadOnly() {
 }
 
 on("build", () => work(() => doBuild(true)));
-$("buildMore").onclick = ev => { ev.stopPropagation(); $("buildMenu").hidden = !$("buildMenu").hidden; $("stopMenu").hidden = true; };
+$("buildMore").onclick = ev => { ev.stopPropagation(); $("buildMenu").hidden = !$("buildMenu").hidden; $("stopMenu").hidden = true; $("settingsMenu").hidden = true; };
 on("menuBuildDeploy", () => { $("buildMenu").hidden = true; return work(() => doBuild(true)); });
 on("menuLoadOnly", () => { $("buildMenu").hidden = true; return work(() => doLoadOnly()); });
 
@@ -918,7 +1003,7 @@ on("stop", async () => {
   try { await doStop({ confirmed: false }); }
   catch (e) { if (String(e).includes("STOP_LOCKED")) await doStop({ arm: true }); else throw e; }
 });
-$("stopMore").onclick = ev => { ev.stopPropagation(); $("stopMenu").hidden = !$("stopMenu").hidden; $("buildMenu").hidden = true; };
+$("stopMore").onclick = ev => { ev.stopPropagation(); $("stopMenu").hidden = !$("stopMenu").hidden; $("buildMenu").hidden = true; $("settingsMenu").hidden = true; };
 on("menuArmStop", () => { $("stopMenu").hidden = true; return doStop({ arm: true }); });
 on("menuCancelArm", () => { $("stopMenu").hidden = true; return doStop({ cancel_arm: true }); });
 on("menuForceStop", () => { $("stopMenu").hidden = true; openForceDialog(); });
@@ -953,13 +1038,13 @@ on("start", () => work(async () => {
     speed: $("speed").value, tail: $("tail").value, signals: sigPaths
   });
   last = dir; running = true; renderTable(); renderTree();
-  log("Running · " + dir); show("phase", "Running");
+  log("Running · " + dir); setPhase("Running");
 }));
 
 on("live", () => {
   replaying = false; $("live").classList.add("active"); $("replay").classList.remove("active");
   drawAll(samples.length ? samples : (mock ? preview : []));
-  show("phase", running ? "Running" : samples.length ? "Done" : mock ? "Preview" : "Idle");
+  setPhase(running ? "Running" : samples.length ? "Done" : mock ? "Preview" : "Idle");
 });
 async function playback(dir) {
   const rows = await request("replay", dir ? { dir } : {});
@@ -972,7 +1057,7 @@ async function playback(dir) {
     });
   }
   replaying = true; $("replay").classList.add("active"); $("live").classList.remove("active");
-  drawAll(rows); metrics(rows.at(-1)); show("phase", "Replay"); log("Replay · " + (dir || last));
+  drawAll(rows); metrics(rows.at(-1)); setPhase("Replay"); log("Replay · " + (dir || last));
 }
 on("replay", () => playback(last));
 const pickDir = () => T.dialog.open({ directory: true, multiple: false });
@@ -982,16 +1067,16 @@ on("retry", async () => { await request("retry_export"); log("已重新导出 Fi
 
 // ========== 外设设置 ==========
 options("baud", [9600, 14400, 19200, 38400, 57600, 115200], 19200);
-options("mode", [[3, "模式 3（8 字节）"], [0, "模式 0（6 字节）"]], 3);
+options("mode", [[3, t("opt.mode3")], [0, t("opt.mode0")]], 3);
 options("td", [0, 1, 2, 3, 4], 2); options("sd", [0, 1, 2, 3], 1);
 for (let i = 1; i <= 4; i++) options("ch" + i, [[100, "100 mV/A"], [10, "10 mV/A"]], scopeGains[i] || 100);
 function updateTrigHint() {
   const en = [1, 2, 3, 4].filter(i => $("en" + i).checked);
   const idle = [1, 2, 3, 4].find(i => !en.includes(i));
-  show("trigHint", en.length >= 1 && en.length <= 3 && idle ? `已选 CH${en.join("/")} · 闲置触发源：CH${idle} (15 V)` : "请勾选 1–3 个通道");
+  show("trigHint", en.length >= 1 && en.length <= 3 && idle ? t("trig.hint", { chs: en.join("/"), idle }) : t("trig.err"));
 }
 for (let i = 1; i <= 4; i++) $("en" + i).onchange = updateTrigHint;
-async function fillPorts() { options("port", [["", "关闭"], ...(mock ? [] : await invoke("ports"))], port); }
+async function fillPorts() { options("port", [["", t("opt.portOff")], ...(mock ? [] : await invoke("ports"))], port); }
 on("refreshPorts", fillPorts);
 const openDevices = async () => {
   await fillPorts(); $("scopeAddr").value = scopeAddr; $("autoScope").checked = scope;
@@ -1027,7 +1112,7 @@ async function checkUpdate(silent) {
   try {
     if (!silent) log("Checking GitHub Releases …");
     const next = await T.updater.check({ timeout: 12000 });
-    if (!next) { if (!silent) log("当前已是最新版本 (v0.3.0)"); return; }
+    if (!next) { if (!silent) log(t("log.upToDate")); return; }
     if ($("update").open) { if (typeof next.close === "function") next.close().catch(() => {}); return; }
     releaseUpdater();
     updater = next;
@@ -1058,6 +1143,7 @@ let paint = false;
 async function init() {
   await invoke("trace", { stage: "init" });
   applyTheme(theme);
+  applyLang(lang, false);
   initSplitters();
   await refreshModelList();
   selectModel(demo);
@@ -1082,7 +1168,7 @@ async function init() {
     metrics(p);
     const lock = !(Number.isFinite(p.rpm) && Math.abs(p.rpm) <= 100);
     if (locked !== lock) { locked = lock; sync(); }
-    if (mock) show("phase", p.t < 2 ? "Align" : p.t < 3 ? "Accel" : p.t < 5 ? "No-Load" : p.t < 7 ? "Load Step" : p.t < 10 ? "1000 rpm" : "Decel");
+    if (mock) setPhase(p.t < 2 ? "Align" : p.t < 3 ? "Accel" : p.t < 5 ? "No-Load" : p.t < 7 ? "Load Step" : p.t < 10 ? "1000 rpm" : "Decel");
     if (!paint && !replaying) {
       paint = true;
       requestAnimationFrame(() => {
@@ -1099,14 +1185,14 @@ async function init() {
     locked = true;
     if (String(payload).includes("已断开")) {
       connected = loaded = running = saving = armedStop = false;
-      show("phase", "Link Lost");
+      setPhase("Link Lost");
     }
     sync(); log(payload, true);
   });
-  await T.event.listen("saving", () => { saving = true; sync(); show("phase", "Saving"); });
+  await T.event.listen("saving", () => { saving = true; sync(); setPhase("Saving"); });
   await T.event.listen("saved", ({ payload: r }) => {
     running = saving = armedStop = false; sync(); renderTable(); renderTree();
-    show("phase", r.errors.length ? "Partial" : "Saved");
+    setPhase(r.errors.length ? "Partial" : "Saved");
     $("confirmStop").close(); $("retry").hidden = mock || !r.errors.length;
     log((r.errors.length ? r.errors.join(" · ") : "批次已归档") + " · " + r.dir, !!r.errors.length);
   });
@@ -1125,7 +1211,7 @@ async function init() {
   }
   drawAll(preview);
   metrics(preview[Math.floor(preview.length * 0.68)]);
-  show("phase", "Preview");
+  setPhase("Preview");
   if (!state.smoke && !state.preview_model) checkUpdate(true);
 }
 

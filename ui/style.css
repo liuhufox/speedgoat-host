@@ -83,6 +83,7 @@ button.primary:hover:enabled{background:var(--accent-hi);border-color:var(--acce
 .ribbon-tabs-bar{
   height:28px;display:flex;align-items:center;padding:0 8px;gap:12px;
   background:var(--ribbon-tab);border-bottom:1px solid var(--edge-soft);
+  position:relative;z-index:55;overflow:visible;
 }
 .app-brand{display:flex;align-items:center;gap:6px;padding-right:6px}
 .app-brand strong{font-size:12.5px;letter-spacing:.2px;white-space:nowrap}
@@ -102,6 +103,12 @@ button.primary:hover:enabled{background:var(--accent-hi);border-color:var(--acce
 .qbtn{height:22px;padding:0 9px;font-size:11px;border-color:transparent;background:transparent;color:var(--low)}
 .qbtn:hover:enabled{color:var(--text);background:var(--hover);border-color:var(--edge)}
 .author-qbtn{border-color:var(--edge);color:var(--text);background:var(--panel-alt);font-weight:500}
+.settings-wrap{position:relative}
+.pop-menu.settings-menu{right:0;left:auto;top:calc(100% + 4px);min-width:215px;z-index:85}
+.menu-sec{font:600 10px "Segoe UI","Microsoft YaHei UI",sans-serif;color:var(--low);padding:4px 10px 2px;letter-spacing:.4px}
+.menu-sep{border:0;border-top:1px solid var(--edge);margin:3px 4px}
+.menu-item{display:flex;align-items:center;gap:7px;width:100%}
+.menu-chk{width:13px;color:var(--accent-hi);font-weight:700;text-align:center;flex:0 0 13px}
 
 .ribbon-body{height:70px;display:flex;align-items:stretch;padding:3px 6px 2px;overflow:visible;position:relative;z-index:45}
 .ribbon-page{display:flex;align-items:stretch;width:100%;gap:0}
