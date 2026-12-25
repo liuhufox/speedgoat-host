@@ -1,6 +1,6 @@
 [package]
 name = "speedgoat-host"
-version = "0.6.14"
+version = "0.6.15"
 edition = "2021"
 authors = ["高晨皓"]
 default-run = "SpeedgoatHost"

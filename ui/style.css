@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Speedgoat 上位机 v0.6.14 · 无边框监控分屏式真机半实物台架工作台
+   Speedgoat 上位机 v0.6.15 · 无边框监控分屏式真机半实物台架工作台
    ========================================================================== */
 :root,[data-theme="dark"]{
   color-scheme:dark;
@@ -511,6 +511,7 @@ button.red{background:var(--red);border-color:var(--red);color:#fff;font-weight:
 
 .led{width:8px;height:8px;border-radius:50%;background:#64748b;display:inline-block;flex:0 0 8px}
 .led.on{background:var(--green);box-shadow:0 0 7px var(--green)}
+.led.warn{background:#f59e0b;box-shadow:0 0 8px rgba(245,158,11,.55)}
 .pill{padding:1px 7px;border-radius:99px;background:var(--card-hi);border:1px solid var(--edge);font-size:11px;font-weight:600;white-space:nowrap}
 .pill-warn{background:var(--orange-bg);border-color:var(--orange);color:var(--orange)}
 .badge-blue{font-size:10.5px;padding:1px 6px;border-radius:99px;background:var(--accent-bg);color:var(--accent-hi);font-weight:600;margin-left:auto}

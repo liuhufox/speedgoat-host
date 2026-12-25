@@ -164,11 +164,11 @@ impl Read for Win32ComPort {
             if ClearCommError(self.handle, &mut flags, &mut stat) == 0 {
                 return Err(io::Error::last_os_error());
             }
-            if stat.cbInQue == 0 {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "empty"));
-            }
-            let want = stat.cbInQue.min(buf.len() as u32);
+            let want = if stat.cbInQue > 0 {
+                stat.cbInQue.min(buf.len() as u32)
+            } else {
+                8u32.min(buf.len() as u32)
+            };
             let _ = ResetEvent(self.ov.hEvent);
             self.ov.Internal = 0;
             self.ov.InternalHigh = 0;
@@ -276,7 +276,7 @@ impl Config {
             let timeouts = COMMTIMEOUTS {
                 ReadIntervalTimeout: 0,
                 ReadTotalTimeoutMultiplier: 0,
-                ReadTotalTimeoutConstant: 50,
+                ReadTotalTimeoutConstant: 25,
                 WriteTotalTimeoutMultiplier: 0,
                 WriteTotalTimeoutConstant: 0,
             };

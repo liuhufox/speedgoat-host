@@ -2328,11 +2328,19 @@ function currentMeterCfg() {
 async function connectDynPort(nextPort, silent = false) {
   await request("meter", { port: nextPort, cfg: currentMeterCfg() });
   port = nextPort;
-  if (!port) dynLive = false;
+  dynLive = false;
   if ($("inlinePort") && port) $("inlinePort").value = port;
   if ($("port")) $("port").value = port;
   sync();
-  if (!silent) log(port ? `DYN-200 扭矩传感器已连接 (${port})` : "DYN-200 扭矩传感器已断开");
+  if (!silent) log(port ? `DYN-200 串口已打开 (${port})，等待传感器有效数据帧…` : "DYN-200 扭矩传感器已断开");
+  if (port) {
+    const openedPort = port;
+    setTimeout(() => {
+      if (port === openedPort && !dynLive) {
+        log(`DYN-200 串口 (${openedPort}) 已打开，但暂未收到传感器数据帧（黄灯提醒：请核对 24V 电源、显示屏及 RS485 接线）`, true);
+      }
+    }, 1500);
+  }
 }
 async function fillPorts() {
   const avail = await invoke("ports").catch(() => []);
@@ -2511,7 +2519,7 @@ function sync() {
 
   show("sbModel", model.name);
   $("ledTarget").className = "led" + (connected ? " on" : "");
-  $("ledDyn").className = "led" + (port ? " on" : "");
+  $("ledDyn").className = "led" + (port ? (dynLive ? " on" : " warn") : "");
   $("ledRtm").className = "led" + (rtmConnected ? " on" : "");
 }
 
@@ -2621,7 +2629,12 @@ async function init() {
 
   await T.event.listen("meter_live", ({ payload: m }) => {
     if (!m?.valid) return;
+    const wasLive = dynLive;
     dynLive = true;
+    if (!wasLive) {
+      sync();
+      log(`DYN-200 已锁定有效数据帧 (${port}) · 当前扭矩 ${Number.isFinite(m.torque) ? m.torque.toFixed(2) : "—"} N·m`);
+    }
     if (!running) {
       show("hudTorque", Number.isFinite(m.torque) ? m.torque.toFixed(2) : "—");
       show("hudPower", Number.isFinite(m.power) ? m.power.toFixed(1) : "—");
