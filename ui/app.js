@@ -2411,7 +2411,8 @@ function applyLang(next, announce = false) {
 
   const modeVal = $("mode").value || "3";
   options("mode", [[3, t("opt.mode3")], [0, t("opt.mode0")]], modeVal);
-  if ($("modelList").options.length) $("modelList").options[0].text = t("opt.selectModel");
+  updateCurModelBadge();
+  updateSaveDirHints();
   if ($("port").options.length && $("port").options[0].value === "") $("port").options[0].text = t("opt.portOff");
   if ($("inlinePort")?.options.length && $("inlinePort").options[0].value === "") $("inlinePort").options[0].text = t("opt.portOff");
 
@@ -2459,7 +2460,7 @@ on("btnAboutCheckUpd", async () => {
 // ========== 防呆状态同步 ==========
 function sync() {
   const busy = running || saving || pending;
-  for (const k of ["open", "modelList", "inlinePort", "btnInlineRefresh", "install", "retry", "menuDaq", "btnSaveDir", "btnAboutCheckUpd", "chkSaveSg", "chkSaveDyn", "chkSaveScope", "reset"]) {
+  for (const k of ["open", "inlinePort", "btnInlineRefresh", "install", "retry", "menuDaq", "btnSaveDir", "btnSaveDirMore", "btnAboutCheckUpd", "chkSaveSg", "chkSaveDyn", "chkSaveScope", "reset"]) {
     if ($(k)) $(k).disabled = busy;
   }
   $("connect").disabled = pending || running || saving;
