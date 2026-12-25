@@ -177,46 +177,44 @@
 
     <section class="side-card recipe-card" id="recipeCard" hidden>
       <div class="side-head">
-        <span data-i18n="dock.recipe" data-tip="状态机三档转速、重复次数与台架标定 2 N·m 加载开关；停机态免编译直接下发，运行中自动锁定">实验工况</span>
-        <span id="recipeDurBadge" class="badge-blue" style="margin-left:auto" data-tip="按当前三档转速、次数与是否加载实时估算的实验总时长">— s</span>
+        <span data-i18n="dock.recipe" data-tip="状态机三档转速、运行次数与加载转矩配置；停机态免编译直接下发，运行中自动锁定">实验工况</span>
+        <span id="recipeDurBadge" class="badge-blue" style="margin-left:auto" data-tip="按当前三档转速、次数与加载百分比实时估算的实验总时长">— s</span>
       </div>
       <div class="rcp-body">
+        <div class="rcp-preset-bar">
+          <select id="rcpLoadPreset" class="rcp-preset-sel" data-tip="一键切换加载百分比方案（可修改下方数值后覆盖保存、新增方案或删除方案）"></select>
+          <button id="btnLoadPresetSave" class="xs-icon-btn" data-tip="将下方三档加载 % 更新保存到当前选中的方案">💾</button>
+          <button id="btnLoadPresetAdd" class="xs-icon-btn" data-tip="将下方三档加载 % 另存为一套新的加载方案">+</button>
+          <button id="btnLoadPresetDel" class="xs-icon-btn" data-tip="删除当前选中的加载方案">×</button>
+        </div>
         <div class="rcp-grid rcp-head">
           <span>#</span>
           <span data-i18n="rcp.speed">转速 rpm</span>
           <span data-i18n="rcp.repeat">次数</span>
-          <span data-i18n="rcp.load">加载 (2N·m)</span>
+          <span data-i18n="rcp.load">加载 %</span>
         </div>
         <div class="rcp-grid rcp-row" id="rcpRow0">
           <span class="rcp-idx">1</span>
           <input id="rcpSpd0" class="rcp-inp" type="number" min="0" max="1000" step="50" data-tip="第 1 档目标转速 (rpm)，范围 1～1000">
           <input id="rcpRep0" class="rcp-inp" type="number" min="0" max="20" step="1" data-tip="第 1 档运行次数（0 表示跳过该档）">
-          <div class="rcp-load-cell" data-tip="200 rpm 档固定为空载 (0%)，不发变频器加载命令">
-            <span class="rcp-noload" id="rcpLoadLbl0" data-i18n="rcp.noload">空载</span>
-          </div>
+          <input id="rcpLoadPct0" class="rcp-inp rcp-pct" type="number" min="0" max="200" step="1" data-tip="第 1 档加载转矩百分比 (0～200%，默认 0 为空载)">
         </div>
         <div class="rcp-grid rcp-row" id="rcpRow1">
           <span class="rcp-idx">2</span>
           <input id="rcpSpd1" class="rcp-inp" type="number" min="0" max="1000" step="50" data-tip="第 2 档目标转速 (rpm)，范围 1～1000">
           <input id="rcpRep1" class="rcp-inp" type="number" min="0" max="20" step="1" data-tip="第 2 档运行次数（0 表示跳过该档）">
-          <label class="rcp-chk" data-tip="勾选启用第 2 档台架标定 2 N·m 固定加载（正常态 75% / 容错态 74%）；取消为空载">
-            <input id="rcpLoadChk1" type="checkbox">
-            <span id="rcpLoadLbl1">75%</span>
-          </label>
+          <input id="rcpLoadPct1" class="rcp-inp rcp-pct" type="number" min="0" max="200" step="1" data-tip="第 2 档加载转矩百分比 (0～200%，0 为空载，标定 2 N·m 正常 75 / 容错 74)">
         </div>
         <div class="rcp-grid rcp-row" id="rcpRow2">
           <span class="rcp-idx">3</span>
           <input id="rcpSpd2" class="rcp-inp" type="number" min="0" max="1000" step="50" data-tip="第 3 档目标转速 (rpm)，范围 1～1000">
           <input id="rcpRep2" class="rcp-inp" type="number" min="0" max="20" step="1" data-tip="第 3 档运行次数（0 表示跳过该档）">
-          <label class="rcp-chk" data-tip="勾选启用第 3 档台架标定 2 N·m 固定加载（正常态 103% / 容错态 101%）；取消为空载">
-            <input id="rcpLoadChk2" type="checkbox">
-            <span id="rcpLoadLbl2">103%</span>
-          </label>
+          <input id="rcpLoadPct2" class="rcp-inp rcp-pct" type="number" min="0" max="200" step="1" data-tip="第 3 档加载转矩百分比 (0～200%，0 为空载，标定 2 N·m 正常 103 / 容错 101)">
         </div>
       </div>
       <div class="rcp-foot">
         <small id="rcpStatus" class="rcp-st">已同步</small>
-        <button id="btnSaveRecipeInit" class="xs-btn" data-i18n="rcp.saveInit" data-tip="将当前三档转速、次数与加载开关写回 init.m 作为默认值">存默认</button>
+        <button id="btnSaveRecipeInit" class="xs-btn" data-i18n="rcp.saveInit" data-tip="将当前三档转速、次数与加载 % 写回 init.m 作为默认值">存默认</button>
         <button id="btnApplyRecipe" class="xs-btn btn-rcp-apply" data-i18n="rcp.apply" data-tip="免编译立即应用至目标机并自动同步 StopTime（未加载时暂存并在加载后自动写入）">应用</button>
       </div>
     </section>
@@ -365,7 +363,7 @@
     <img src="mark.svg" alt="" width="36" height="36">
     <div>
       <h2 data-i18n="app.title">Speedgoat 上位机</h2>
-      <small data-i18n="author.sub">v0.6.6 · 无边框监控分屏式半实物台架上位机</small>
+      <small data-i18n="author.sub">v0.6.7 · 无边框监控分屏式半实物台架上位机</small>
     </div>
   </div>
   <dl>
@@ -439,6 +437,15 @@
   <p data-i18n="presetDlg.desc">将当前全部「控制器调参」数值保存为命名预设，方便一键切换对比。</p>
   <label><span data-i18n="presetDlg.name">预设名称</span><input id="presetName" data-i18n-placeholder="presetDlg.ph" placeholder="例如：M2_LESO 或 速度环高增益" autocomplete="off"></label>
   <div class="actions"><button class="x" data-i18n="actDlg.cancel">取消</button><button id="savePresetOk" class="primary" data-i18n="presetDlg.save">保存预设</button></div>
+</dialog>
+
+<!-- 弹窗：新建加载方案 -->
+<dialog id="loadPresetDialog">
+  <button class="x" aria-label="关闭">×</button>
+  <h2 data-i18n="loadPresetDlg.title">新建加载方案</h2>
+  <p id="loadPresetPreview">将当前三档加载百分比 [0, 0, 0]% 保存为一套命名方案。</p>
+  <label><span data-i18n="loadPresetDlg.name">方案名称</span><input id="loadPresetName" data-i18n-placeholder="loadPresetDlg.ph" placeholder="例如：正常双三相 3N·m" autocomplete="off"></label>
+  <div class="actions"><button class="x" data-i18n="actDlg.cancel">取消</button><button id="saveLoadPresetOk" class="primary" data-i18n="loadPresetDlg.save">保存方案</button></div>
 </dialog>
 
 <!-- 弹窗：在线更新 -->

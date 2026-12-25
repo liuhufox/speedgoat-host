@@ -974,28 +974,50 @@ function resolveTotalDuration(point = null) {
   return null;
 }
 
-// ========== 左下角状态机实验工况快捷卡片（固定台架标定 2 N·m 加载百分比） ==========
+// ========== 左下角状态机实验工况快捷卡片（支持多套加载方案增删改查） ==========
 let recipeDirty = false;
 let stagedRecipe = null;
-let fixedLoadPresets = [0, 75, 103];
+const LOAD_PRESETS_KEY = "sgLoadPresets_v1";
+const DEFAULT_LOAD_PRESETS = [
+  { id: "noload", name: "空载", vals: [0, 0, 0] },
+  { id: "norm_2nm", name: "正常双三相", vals: [0, 75, 103] },
+  { id: "ft_2nm", name: "容错五相", vals: [0, 74, 101] }
+];
 
-function isFaultTolerantModel(m) {
-  if (!m) return false;
-  if (/(^|_)ft(_|$)/i.test(m.name || "")) return true;
-  if ((m.signals || []).some(s => /FT_PWM|ft_current_recon/i.test(s.block || ""))) return true;
-  if ((m.params || []).some(p => /FT_PWM|ft_current_recon/i.test(p.block || ""))) return true;
-  return false;
-}
-
-function computeFixedLoadPresets(m, curTorques) {
-  const base = isFaultTolerantModel(m) ? [0, 74, 101] : [0, 75, 103];
-  const out = base.slice();
-  if (Array.isArray(curTorques) && curTorques.length === 3) {
-    for (let i = 1; i < 3; i++) {
-      if (Number.isFinite(curTorques[i]) && curTorques[i] > 1e-9) out[i] = curTorques[i];
-    }
+function loadSavedLoadPresets() {
+  const raw = safeJsonParse(localStorage.getItem(LOAD_PRESETS_KEY), null);
+  if (Array.isArray(raw) && raw.length) {
+    const clean = raw.filter(p => p && typeof p.id === "string" && typeof p.name === "string" && Array.isArray(p.vals) && p.vals.length === 3 && p.vals.every(Number.isFinite));
+    if (clean.length) return clean;
   }
-  return out;
+  return DEFAULT_LOAD_PRESETS.map(p => ({ id: p.id, name: p.name, vals: p.vals.slice() }));
+}
+let loadPresets = loadSavedLoadPresets();
+function saveLoadPresetsToStorage() {
+  localStorage.setItem(LOAD_PRESETS_KEY, JSON.stringify(loadPresets));
+}
+function sameVec3(a, b) {
+  return a && b && a.length === 3 && b.length === 3 && [0, 1, 2].every(i => Math.abs(Number(a[i]) - Number(b[i])) <= 1e-6);
+}
+function currentLoadInputs() {
+  return [0, 1, 2].map(i => Number($("rcpLoadPct" + i)?.value));
+}
+function renderLoadPresetSelect(preferId = null) {
+  const sel = $("rcpLoadPreset");
+  if (!sel) return;
+  const cur = currentLoadInputs();
+  const validCur = cur.every(v => Number.isFinite(v) && v >= 0 && v <= 200);
+  const matched = preferId
+    ? loadPresets.find(p => p.id === preferId)
+    : (validCur ? loadPresets.find(p => sameVec3(p.vals, cur)) : null);
+  sel.replaceChildren();
+  if (!matched && validCur) {
+    sel.add(new Option(`${lang === "en" ? "Custom" : "自定义"} (${cur.join("/")})`, "__custom__"));
+  }
+  for (const p of loadPresets) {
+    sel.add(new Option(`${p.name} (${p.vals.join("/")})`, p.id));
+  }
+  sel.value = matched ? matched.id : (sel.options[0]?.value || "");
 }
 
 function findParamEntryByLeaf(leafName) {
@@ -1023,21 +1045,22 @@ function refreshRecipeCardVisuals() {
   const lockedUi = running || saving || pending;
   const speeds = [], repeats = [], torques = [];
   for (let i = 0; i < 3; i++) {
-    const sEl = $("rcpSpd" + i), rEl = $("rcpRep" + i);
-    const cEl = i > 0 ? $("rcpLoadChk" + i) : null;
+    const sEl = $("rcpSpd" + i), rEl = $("rcpRep" + i), pEl = $("rcpLoadPct" + i);
     const row = $("rcpRow" + i);
-    const s = Number(sEl.value), r = Number(rEl.value);
-    const c = !!(cEl && cEl.checked);
-    const p = c ? fixedLoadPresets[i] : 0;
+    const s = Number(sEl.value), r = Number(rEl.value), p = Number(pEl.value);
     speeds.push(s); repeats.push(r); torques.push(p);
     row.classList.toggle("is-skip", !(r > 0));
     sEl.disabled = lockedUi;
     rEl.disabled = lockedUi;
-    if (cEl) {
-      cEl.disabled = lockedUi;
-      cEl.closest(".rcp-chk")?.classList.toggle("on", c);
-    }
+    pEl.disabled = lockedUi;
+    pEl.classList.toggle("has-load", Number.isFinite(p) && p > 1e-9);
   }
+  const sel = $("rcpLoadPreset");
+  if (sel) sel.disabled = lockedUi;
+  if ($("btnLoadPresetSave")) $("btnLoadPresetSave").disabled = lockedUi;
+  if ($("btnLoadPresetAdd")) $("btnLoadPresetAdd").disabled = lockedUi;
+  if ($("btnLoadPresetDel")) $("btnLoadPresetDel").disabled = lockedUi || !sel || sel.value === "__custom__";
+
   const dur = computeRecipeDurationFromVals(speeds, repeats, torques);
   show("recipeDurBadge", dur ? (lang === "en" ? `~${dur.toFixed(1)} s` : `预计 ${dur.toFixed(1)} s`) : "— s");
   $("btnApplyRecipe").disabled = lockedUi;
@@ -1059,18 +1082,14 @@ function syncRecipeCardFromModel() {
   const speeds = getParamVecByLeaf("EXP_SPEED_RPM") || [200, 500, 1000];
   const repeats = getParamVecByLeaf("EXP_REPEAT_COUNT") || [1, 1, 0];
   const torques = getParamVecByLeaf("EXP_TORQUE_PCT") || [0, 0, 0];
-  fixedLoadPresets = computeFixedLoadPresets(model, torques);
   const maxRpm = getRecipeMaxSpeed();
   for (let i = 0; i < 3; i++) {
     $("rcpSpd" + i).max = String(maxRpm);
     $("rcpSpd" + i).value = String(speeds[i] ?? 0);
     $("rcpRep" + i).value = String(repeats[i] ?? 0);
-    if (i > 0) {
-      const tq = Number(torques[i] ?? 0);
-      $("rcpLoadChk" + i).checked = Number.isFinite(tq) && tq > 1e-9;
-      show("rcpLoadLbl" + i, `${fixedLoadPresets[i]}%`);
-    }
+    $("rcpLoadPct" + i).value = String(torques[i] ?? 0);
   }
+  renderLoadPresetSelect();
   recipeDirty = false;
   if (stagedRecipe) {
     setRecipeStatus(lang === "en" ? "Staged (auto on load)" : "已暂存(加载生效)", "dirty");
@@ -1088,11 +1107,11 @@ function readRecipeCardValues() {
   for (let i = 0; i < 3; i++) {
     const s = Number($("rcpSpd" + i).value);
     const r = Number($("rcpRep" + i).value);
-    const c = i > 0 && $("rcpLoadChk" + i).checked;
-    const p = c ? fixedLoadPresets[i] : 0;
+    const p = Number($("rcpLoadPct" + i).value);
     if (!Number.isFinite(s) || s < 0 || s > maxRpm) throw Error(`第 ${i + 1} 档转速需在 0～${maxRpm} rpm 之间`);
     if (!Number.isFinite(r) || r < 0 || !Number.isInteger(r)) throw Error(`第 ${i + 1} 档运行次数需为非负整数`);
     if (r > 0 && s <= 0) throw Error(`第 ${i + 1} 档次数 > 0 时，目标转速必须 > 0 rpm`);
+    if (!Number.isFinite(p) || p < 0 || p > 200) throw Error(`第 ${i + 1} 档加载百分比需在 0～200 之间`);
     speeds.push(s); repeats.push(r); torques.push(p);
   }
   if (!repeats.some(r => r > 0)) throw Error("至少需要保留一档运行次数 ≥ 1");
@@ -1156,22 +1175,90 @@ async function flushStagedRecipeIfAny() {
   log(`已自动应用暂存的实验工况：${formatRecipeSummary()}`);
 }
 
+function openNewLoadPresetDialog() {
+  const vals = currentLoadInputs();
+  if (!vals.every(v => Number.isFinite(v) && v >= 0 && v <= 200)) throw Error("三档加载百分比需为 0～200 之间的有效数字");
+  show("loadPresetPreview", lang === "en"
+    ? `Save current 3-slot load values [${vals.join(", ")}]% as a named preset.`
+    : `将当前三档加载百分比 [${vals.join(", ")}]% 保存为一套命名方案。`);
+  $("loadPresetName").value = "";
+  $("loadPresetDialog").showModal();
+  $("loadPresetName").focus();
+}
+
 function initRecipeCardBindings() {
+  const markDirty = (syncPreset = false) => {
+    recipeDirty = true;
+    setRecipeStatus(lang === "en" ? "Pending *" : "未应用 *", "dirty");
+    if (syncPreset) renderLoadPresetSelect();
+    refreshRecipeCardVisuals();
+  };
   for (let i = 0; i < 3; i++) {
-    const onEdit = () => {
-      recipeDirty = true;
-      setRecipeStatus(lang === "en" ? "Pending *" : "未应用 *", "dirty");
-      refreshRecipeCardVisuals();
-    };
-    $("rcpSpd" + i).oninput = onEdit;
-    $("rcpRep" + i).oninput = onEdit;
-    if (i > 0) $("rcpLoadChk" + i).onchange = onEdit;
-    for (const el of [$("rcpSpd" + i), $("rcpRep" + i)]) {
+    $("rcpSpd" + i).oninput = () => markDirty(false);
+    $("rcpRep" + i).oninput = () => markDirty(false);
+    $("rcpLoadPct" + i).oninput = () => markDirty(true);
+    for (const el of [$("rcpSpd" + i), $("rcpRep" + i), $("rcpLoadPct" + i)]) {
       el.onkeydown = ev => {
         if (ev.key === "Enter") $("btnApplyRecipe").click();
       };
     }
   }
+  $("rcpLoadPreset").onchange = () => {
+    const id = $("rcpLoadPreset").value;
+    const hit = loadPresets.find(p => p.id === id);
+    if (!hit) return;
+    for (let i = 0; i < 3; i++) $("rcpLoadPct" + i).value = String(hit.vals[i]);
+    markDirty(false);
+    renderLoadPresetSelect(hit.id);
+    refreshRecipeCardVisuals();
+  };
+  on("btnLoadPresetSave", () => {
+    const vals = currentLoadInputs();
+    if (!vals.every(v => Number.isFinite(v) && v >= 0 && v <= 200)) throw Error("三档加载百分比需为 0～200 之间的有效数字");
+    const curId = $("rcpLoadPreset").value;
+    const hit = loadPresets.find(p => p.id === curId);
+    if (!hit) { openNewLoadPresetDialog(); return; }
+    hit.vals = vals.slice();
+    saveLoadPresetsToStorage();
+    renderLoadPresetSelect(hit.id);
+    refreshRecipeCardVisuals();
+    log(`已更新加载方案「${hit.name}」→ [${vals.join(", ")}]%`);
+  });
+  on("btnLoadPresetAdd", () => openNewLoadPresetDialog());
+  on("saveLoadPresetOk", () => {
+    const name = $("loadPresetName").value.trim();
+    if (!name) return;
+    const vals = currentLoadInputs();
+    if (!vals.every(v => Number.isFinite(v) && v >= 0 && v <= 200)) throw Error("三档加载百分比需为 0～200 之间的有效数字");
+    const existing = loadPresets.find(p => p.name === name);
+    let targetId;
+    if (existing) {
+      existing.vals = vals.slice();
+      targetId = existing.id;
+    } else {
+      targetId = "u_" + Date.now();
+      loadPresets.push({ id: targetId, name, vals: vals.slice() });
+    }
+    saveLoadPresetsToStorage();
+    $("loadPresetDialog").close();
+    renderLoadPresetSelect(targetId);
+    refreshRecipeCardVisuals();
+    log(`已保存加载方案「${name}」[${vals.join(", ")}]%`);
+  });
+  $("loadPresetName").onkeydown = ev => { if (ev.key === "Enter") $("saveLoadPresetOk").click(); };
+  on("btnLoadPresetDel", async () => {
+    const curId = $("rcpLoadPreset").value;
+    const idx = loadPresets.findIndex(p => p.id === curId);
+    if (idx < 0) return;
+    const name = loadPresets[idx].name;
+    if (!await confirmAction("删除加载方案", `确认删除加载方案「${name} (${loadPresets[idx].vals.join("/")})」？`, "删除")) return;
+    loadPresets.splice(idx, 1);
+    if (!loadPresets.length) loadPresets.push({ id: "noload", name: "空载", vals: [0, 0, 0] });
+    saveLoadPresetsToStorage();
+    renderLoadPresetSelect();
+    refreshRecipeCardVisuals();
+    log(`已删除加载方案「${name}」`);
+  });
   on("btnApplyRecipe", () => work(async () => {
     const vals = readRecipeCardValues();
     await applyRecipeValues(vals, false);
