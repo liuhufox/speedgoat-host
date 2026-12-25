@@ -214,10 +214,15 @@ fn main() {
         .on_window_event(|win, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 let state = win.state::<engine::Shared>();
-                if state.try_lock().map(|s| s.busy).unwrap_or(true) {
-                    api.prevent_close();
-                    let _ = win.emit("fault", "运行或归档中，已阻止关闭");
-                }
+                match state.try_lock() {
+                    Ok(mut s) if !s.busy => {
+                        s.shutdown_all();
+                    }
+                    _ => {
+                        api.prevent_close();
+                        let _ = win.emit("fault", "运行或归档中，已阻止关闭");
+                    }
+                };
             }
             tauri::WindowEvent::DragDrop(ev) => match ev {
                 tauri::DragDropEvent::Enter { .. } | tauri::DragDropEvent::Over { .. } => {

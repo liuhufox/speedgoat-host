@@ -159,17 +159,17 @@ impl Read for Win32ComPort {
             return Ok(0);
         }
         unsafe {
-            let _ = ResetEvent(self.ov.hEvent);
             let mut flags = 0u32;
             let mut stat = COMSTAT::default();
             if ClearCommError(self.handle, &mut flags, &mut stat) == 0 {
                 return Err(io::Error::last_os_error());
             }
-            let want = if stat.cbInQue > 0 {
-                stat.cbInQue.min(buf.len() as u32)
-            } else {
-                1
-            };
+            if stat.cbInQue == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "empty"));
+            }
+            let want = stat.cbInQue.min(buf.len() as u32);
+            let _ = ResetEvent(self.ov.hEvent);
             self.ov.Internal = 0;
             self.ov.InternalHigh = 0;
             self.ov.Offset = 0;

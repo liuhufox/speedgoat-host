@@ -160,6 +160,7 @@ pub struct Host {
     epoch: Instant,
     bridge: Option<Bridge>,
     meter: Option<Meter>,
+    meter_cfg: Option<(String, Config)>,
     round: Option<Round>,
     pub busy: bool,
     last: Option<PathBuf>,
@@ -173,12 +174,62 @@ impl Host {
             epoch: Instant::now(),
             bridge: None,
             meter: None,
+            meter_cfg: None,
             round: None,
             busy: false,
             last: None,
             notice: None,
             last_meter_emit: Instant::now(),
         }
+    }
+
+    pub fn shutdown_all(&mut self) {
+        self.meter = None;
+        self.meter_cfg = None;
+        if let Some(mut b) = self.bridge.take() {
+            let _ = b.shutdown();
+        }
+    }
+
+    fn meter_is_locked(&self) -> bool {
+        let Some(m) = &self.meter else {
+            return false;
+        };
+        let st = m.state.lock().unwrap();
+        st.fault.is_none()
+            && st.decoder.locked
+            && st
+                .latest
+                .as_ref()
+                .is_some_and(|s| self.epoch.elapsed().as_secs_f64() - s.t <= 2.0)
+    }
+
+    fn ensure_meter_ready(&mut self) -> Res<()> {
+        if self.meter.is_none() {
+            return Err(
+                "已勾选保存 DYN-200 数据，但尚未连接 DYN-200 扭矩传感器（请先在左上角连接或取消勾选）"
+                    .into(),
+            );
+        }
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_millis(1200) {
+            if self.meter_is_locked() {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+        if let Some((port, cfg)) = self.meter_cfg.clone() {
+            self.meter = None;
+            self.meter = Some(Meter::open(self.epoch, &port, cfg)?);
+            let t1 = Instant::now();
+            while t1.elapsed() < Duration::from_millis(1200) {
+                if self.meter_is_locked() {
+                    return Ok(());
+                }
+                thread::sleep(Duration::from_millis(40));
+            }
+        }
+        Err("已勾选保存 DYN-200 数据，但串口未收到有效 CRC 数据帧（请检查 DYN-200 电源、RS485 A/B 接线及 19200/模式3 设置，或取消勾选 DYN-200 保存）".into())
     }
 
     fn rpc(&mut self, cmd: &str, q: Value) -> Res<Value> {
@@ -251,12 +302,12 @@ impl Host {
             }
             "meter" => {
                 self.meter = None;
+                self.meter_cfg = None;
                 if let Some(port) = q["port"].as_str().filter(|s| !s.is_empty()) {
-                    self.meter = Some(Meter::open(
-                        self.epoch,
-                        port,
-                        serde_json::from_value(q["cfg"].clone()).map_err(|e| e.to_string())?,
-                    )?)
+                    let cfg: Config =
+                        serde_json::from_value(q["cfg"].clone()).map_err(|e| e.to_string())?;
+                    self.meter = Some(Meter::open(self.epoch, port, cfg)?);
+                    self.meter_cfg = Some((port.to_owned(), cfg));
                 }
                 Ok(json!(true))
             }
@@ -264,6 +315,10 @@ impl Host {
                 let save_sg = q["save_sg"] == true;
                 let save_dyn = q["save_dyn"] == true;
                 let save_scope = q["save_scope"] == true;
+
+                if save_dyn {
+                    self.ensure_meter_ready()?;
+                }
 
                 let mut cfg_q = q.clone();
                 cfg_q["record_files"] = json!(save_sg);
@@ -290,25 +345,6 @@ impl Host {
                         Scope::connect(addr, channels, gains).map_err(|e| e.to_string())?;
                     s.arm().map_err(|e| e.to_string())?;
                     scope = Some(s);
-                }
-
-                if save_dyn {
-                    let Some(m) = &self.meter else {
-                        return Err(
-                            "已勾选保存 DYN-200 数据，但尚未连接 DYN-200 扭矩传感器（请先在左上角连接或取消勾选）"
-                                .into(),
-                        );
-                    };
-                    let st = m.state.lock().unwrap();
-                    if st.fault.is_some()
-                        || !st.decoder.locked
-                        || st
-                            .latest
-                            .as_ref()
-                            .is_none_or(|s| self.epoch.elapsed().as_secs_f64() - s.t > 0.3)
-                    {
-                        return Err("已勾选扭矩仪存盘，但 DYN-200 串口未锁定有效数据帧".into());
-                    }
                 }
 
                 let need_dir = save_sg || (save_dyn && self.meter.is_some()) || save_scope;
@@ -480,11 +516,17 @@ impl Host {
             self.busy = false;
             return None;
         }
-        if let Some(m) = &self.meter {
-            let mut st = m.state.lock().unwrap();
-            if let Some(e) = st.fault.take() {
-                let _ = app.emit("fault", format!("DYN-200 · {e}"));
-            }
+        let meter_fault = self
+            .meter
+            .as_ref()
+            .and_then(|m| m.state.lock().unwrap().fault.take());
+        if let Some(e) = meter_fault {
+            self.meter = None;
+            self.meter_cfg = None;
+            let _ = app.emit("meter_lost", true);
+            let _ = app.emit("fault", format!("DYN-200 连接已断开 · {e}"));
+        } else if let Some(m) = &self.meter {
+            let st = m.state.lock().unwrap();
             // 未运行实验时也每 100 ms 向 HUD 推送 DYN-200 实时读数，连上串口即刻可见
             if self.round.is_none() && self.last_meter_emit.elapsed() >= Duration::from_millis(100)
             {
@@ -492,7 +534,7 @@ impl Host {
                 if let Some(s) = st
                     .latest
                     .as_ref()
-                    .filter(|s| self.epoch.elapsed().as_secs_f64() - s.t < 0.3)
+                    .filter(|s| self.epoch.elapsed().as_secs_f64() - s.t < 2.0)
                 {
                     let _ = app.emit(
                         "meter_live",
@@ -526,7 +568,7 @@ impl Host {
                 if let Some(s) = st
                     .latest
                     .as_ref()
-                    .filter(|s| self.epoch.elapsed().as_secs_f64() - s.t < 0.15)
+                    .filter(|s| self.epoch.elapsed().as_secs_f64() - s.t < 2.0)
                 {
                     p.torque = s.torque;
                     p.meter_valid = true;
@@ -765,6 +807,172 @@ fn live_bench_e2e_verify() {
         .expect("TargetPC1 disconnect #2 failed");
     println!("LIVE_SG_DISCONNECT_2=OK");
     println!("ALL_LIVE_BENCH_TESTS_PASSED=TRUE");
+}
+
+#[cfg(test)]
+#[test]
+#[ignore]
+fn live_bench_full_run_verify() {
+    let tmp = std::env::temp_dir().join("sg-live-full-run");
+    let mut host = Host::new();
+
+    // 1. 自动查找首个 USB 串口（兼容 COM8 / COM10）
+    let mut ports = serialport::available_ports().expect("enumerate ports failed");
+    ports.retain(|p| matches!(p.port_type, serialport::SerialPortType::UsbPort(_)));
+    let dyn_port = ports
+        .first()
+        .expect("未检测到任何 USB 串口，请确认 DYN-200 USB 线已插好")
+        .port_name
+        .clone();
+    println!("LIVE_RUN_DYN_PORT={dyn_port}");
+
+    let cfg = json!({"baud": 19200, "mode": 3, "td": 2, "sd": 1});
+    host.command("meter", json!({"port": dyn_port, "cfg": cfg}), tmp.clone())
+        .expect("DYN-200 open failed");
+    let t_lock = Instant::now();
+    let mut init_sample = None;
+    while t_lock.elapsed() < Duration::from_millis(2500) {
+        if let Some(m) = &host.meter {
+            let st = m.state.lock().unwrap();
+            if let Some(f) = &st.fault {
+                panic!("DYN-200 fault: {f}");
+            }
+            if st.decoder.locked {
+                if let Some(s) = &st.latest {
+                    init_sample = Some((s.torque, s.rpm, s.power));
+                    break;
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(30));
+    }
+    let (tq0, rpm0, pwr0) = init_sample
+        .expect("DYN-200 2.5s 内未锁定有效 CRC 帧（未启动电机）");
+    println!("LIVE_RUN_DYN_LOCKED torque={tq0:.2}Nm rpm={rpm0:.1} power={pwr0:.1}W");
+
+    // 2. 连接 TargetPC1 并加载 normal_demo 默认空载配方 [200, 500, 0]
+    let st = host
+        .command("connect", json!({}), tmp.clone())
+        .expect("TargetPC1 connect failed");
+    println!("LIVE_RUN_SG_CONNECT={st}");
+    let mdl_dir = r"C:\Users\18313\Desktop\Speedgoat_Kit\normal_demo";
+    let mdl_path = r"C:\Users\18313\Desktop\Speedgoat_Kit\normal_demo\normal_demo.slx";
+    host.command("inspect_model", json!({"path": mdl_path}), tmp.clone())
+        .expect("inspect_model failed");
+    let lr = host
+        .command("load_app", json!({}), tmp.clone())
+        .expect("load_app failed");
+    println!("LIVE_RUN_SG_LOAD={lr}");
+    assert_eq!(lr["loaded"], true);
+
+    // 3. 启动真实实验（同时勾选 Speedgoat 10kHz + DYN-200 保存）
+    let dir_val = host
+        .command(
+            "start",
+            json!({
+                "model_dir": mdl_dir,
+                "model_name": "normal_demo",
+                "custom_save_dir": null,
+                "save_sg": true,
+                "save_dyn": true,
+                "save_scope": false,
+                "speed": "HARDWARE/BRIDGE/TELEMETRY_UNPACK/n_meas",
+                "tail": "",
+                "signals": [
+                    "HARDWARE/BRIDGE/TELEMETRY_UNPACK/n_meas",
+                    "HARDWARE/BRIDGE/TELEMETRY_UNPACK/id_meas",
+                    "HARDWARE/BRIDGE/TELEMETRY_UNPACK/iq_meas"
+                ],
+                "stop_time": 25.0667
+            }),
+            tmp.clone(),
+        )
+        .expect("start experiment failed");
+    println!("LIVE_RUN_STARTED dir={dir_val}");
+
+    // 4. 轮询实时遥测直到目标机自然跑完配方停机（绝不在 >100 rpm 强停）
+    let t_run = Instant::now();
+    let mut last_print = Instant::now();
+    let mut max_rpm = 0.0_f64;
+    let mut last_rpm = 0.0_f64;
+    let mut sample_events = 0usize;
+    let mut stopped = false;
+    while t_run.elapsed() < Duration::from_secs(42) {
+        if let Some(b) = &mut host.bridge {
+            while let Some(msg) = b.poll() {
+                if msg["event"] == "stopped" {
+                    stopped = true;
+                    println!("LIVE_RUN_STOPPED_EVENT={msg}");
+                } else if msg["event"] == "fault" {
+                    panic!("TargetPC1 fault during run: {msg}");
+                } else if msg["event"] == "sample" {
+                    sample_events += 1;
+                    if let Some(rpm) = msg["rpm"].as_f64().filter(|v| v.is_finite()) {
+                        last_rpm = rpm;
+                        if rpm.abs() > max_rpm {
+                            max_rpm = rpm.abs();
+                        }
+                    }
+                    if last_print.elapsed() >= Duration::from_secs(2) {
+                        last_print = Instant::now();
+                        let (tq, sr) = host
+                            .meter
+                            .as_ref()
+                            .and_then(|m| m.state.lock().unwrap().latest.clone())
+                            .map(|s| (s.torque, s.rpm))
+                            .unwrap_or((f64::NAN, f64::NAN));
+                        println!(
+                            "LIVE_RUN_TICK t={:.1}s exec_t={:?} n_meas={:.1}rpm dyn_tq={:.2}Nm dyn_rpm={:.1}rpm",
+                            t_run.elapsed().as_secs_f64(),
+                            msg["exec_t"].as_f64(),
+                            last_rpm,
+                            tq,
+                            sr
+                        );
+                    }
+                }
+            }
+        }
+        if stopped {
+            break;
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert!(
+        stopped,
+        "Run did not self-stop within 42s (last_rpm={last_rpm:.1})"
+    );
+
+    // 5. 尾段等待 250 ms 并归档导出 Speedgoat + DYN-200
+    if let Some(r) = host.round.as_mut() {
+        r.stop = Some(Instant::now());
+    }
+    thread::sleep(Duration::from_millis(250));
+    let mut round = host.round.take().expect("missing active round");
+    let (saved_dir, errors) = host.archive(&mut round);
+    println!("LIVE_RUN_ARCHIVE dir={saved_dir:?} errors={errors:?}");
+    assert!(errors.is_empty(), "Archive errors: {errors:?}");
+    let out_dir = saved_dir.expect("expected saved directory");
+    let irq_mat = out_dir.join("irq_10k.mat");
+    assert!(irq_mat.exists(), "missing irq_10k.mat");
+    let irq_len = fs::metadata(&irq_mat).unwrap().len();
+    assert!(irq_len > 100_000, "irq_10k.mat too small: {irq_len}");
+
+    let folder_name = out_dir.file_name().unwrap().to_string_lossy();
+    let dyn_csv = out_dir.join(format!("{folder_name}_扭矩记录.csv"));
+    assert!(dyn_csv.exists(), "missing DYN-200 CSV: {}", dyn_csv.display());
+    let csv_lines = fs::read_to_string(&dyn_csv).unwrap().lines().count();
+    assert!(csv_lines > 50, "DYN-200 CSV too few rows: {csv_lines}");
+    println!(
+        "LIVE_RUN_VERIFIED max_rpm={max_rpm:.1} samples={sample_events} irq_bytes={irq_len} dyn_csv_lines={csv_lines} dir={}",
+        out_dir.display()
+    );
+
+    host.command("disconnect", json!({}), tmp.clone())
+        .expect("disconnect failed");
+    host.command("meter", json!({"port": "", "cfg": cfg}), tmp.clone())
+        .expect("meter close failed");
+    println!("LIVE_FULL_RUN_ALL_PASSED=TRUE");
 }
 
 pub fn start(host: Shared, app: tauri::AppHandle) {

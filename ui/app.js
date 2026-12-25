@@ -2605,6 +2605,16 @@ async function init() {
     await openModelPath(dropped);
   }));
 
+  await T.event.listen("meter_lost", async () => {
+    port = "";
+    show("hudTorque", "—");
+    show("hudPower", "—");
+    if ($("dynDlgLed")) $("dynDlgLed").className = "led";
+    show("dynDlgState", "串口已断开");
+    sync();
+    await fillPorts();
+  });
+
   await T.event.listen("meter_live", ({ payload: m }) => {
     if (!m?.valid) return;
     if (!running) {
