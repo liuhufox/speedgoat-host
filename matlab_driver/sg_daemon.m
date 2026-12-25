@@ -155,8 +155,17 @@ while true
                     end
                     r.count = numel(selected);
                     r.record_files = recFiles;
+                case 'set_stop_time'
+                    assertIdle(); assertReady();
+                    if isfield(q, 'stop_time') && isnumeric(q.stop_time) && isscalar(q.stop_time) && isfinite(q.stop_time) && q.stop_time > 0
+                        tg.StopTime = max(double(q.stop_time) + 2.0, 5.0);
+                    end
+                    r.stop_time = stopTimeNow();
                 case 'start_run'
                     assertIdle(); assertReady();
+                    if isfield(q, 'stop_time') && isnumeric(q.stop_time) && isscalar(q.stop_time) && isfinite(q.stop_time) && q.stop_time > 0
+                        tg.StopTime = max(double(q.stop_time) + 2.0, 5.0);
+                    end
                     for sid = managed, start(getscope(tg, sid)); end
                     start(tg);
                     started = tic; active = true; r.status = 'running'; r.stop_time = stopTimeNow();

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Speedgoat 上位机 v0.6.4 · 无边框监控分屏式真机半实物台架工作台
+   Speedgoat 上位机 v0.6.5 · 无边框监控分屏式真机半实物台架工作台
    ========================================================================== */
 :root,[data-theme="dark"]{
   color-scheme:dark;
@@ -176,7 +176,36 @@ button.red{background:var(--red);border-color:var(--red);color:#fff;font-weight:
   background:var(--card);border:1px solid var(--edge);border-radius:10px;
   display:flex;flex-direction:column;min-height:0;box-shadow:var(--shadow);overflow:hidden;
 }
-.var-card{flex:1}
+.var-card{flex:1 1 110px;min-height:105px}
+.recipe-card{flex:0 0 auto}
+.rcp-body{padding:4px 8px 3px;display:flex;flex-direction:column;gap:4px}
+.rcp-grid{display:grid;grid-template-columns:18px 1fr 40px 66px;gap:4px;align-items:center}
+.rcp-head{font-size:10.5px;color:var(--low);font-weight:600;padding-bottom:1px}
+.rcp-row{transition:opacity .15s}
+.rcp-row.is-skip{opacity:.48}
+.rcp-idx{
+  width:18px;height:18px;border-radius:5px;display:grid;place-items:center;
+  font:700 10.5px Consolas,monospace;background:var(--card-hi);color:var(--low);border:1px solid var(--edge-soft);
+}
+.rcp-row:not(.is-skip) .rcp-idx{background:var(--accent-bg);color:var(--accent-hi);border-color:var(--accent)}
+.rcp-inp{
+  width:100%;height:23px;padding:0 5px;font:11.5px Consolas,monospace;border-radius:5px;
+  text-align:right;min-width:0;
+}
+.rcp-inp::-webkit-inner-spin-button{opacity:.5}
+.rcp-load-cell{display:flex;align-items:center;gap:4px;min-width:0}
+.rcp-load-cell input[type=checkbox]{margin:0;accent-color:var(--accent);flex:0 0 auto;cursor:pointer}
+.rcp-pct{flex:1;min-width:0}
+.rcp-pct:disabled{opacity:.42}
+.rcp-foot{
+  display:flex;align-items:center;gap:5px;padding:5px 8px 7px;
+  border-top:1px solid var(--edge-soft);background:var(--card-hi);
+}
+.rcp-st{flex:1;font-size:10.5px;color:var(--low);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rcp-st.dirty{color:var(--orange);font-weight:600}
+.rcp-st.ok{color:var(--green);font-weight:600}
+.btn-rcp-apply{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.btn-rcp-apply:hover:enabled{background:var(--accent-hi);border-color:var(--accent-hi);color:#fff}
 .side-head{
   height:32px;flex:0 0 32px;display:flex;align-items:center;gap:6px;padding:0 10px;
   border-bottom:1px solid var(--edge-soft);font-size:12px;font-weight:600;

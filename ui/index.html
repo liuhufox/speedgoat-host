@@ -174,6 +174,53 @@
       </div>
       <div class="tree-body" id="treeBody"></div>
     </section>
+
+    <section class="side-card recipe-card" id="recipeCard" hidden>
+      <div class="side-head">
+        <span data-i18n="dock.recipe" data-tip="状态机三档转速、重复次数与加载转矩配置；停机态免编译直接下发，运行中自动锁定">工况配方</span>
+        <span id="recipeDurBadge" class="badge-blue" style="margin-left:auto" data-tip="按当前三档转速、次数与是否加载实时估算的实验批次总时长">— s</span>
+      </div>
+      <div class="rcp-body">
+        <div class="rcp-grid rcp-head">
+          <span>#</span>
+          <span data-i18n="rcp.speed">转速 rpm</span>
+          <span data-i18n="rcp.repeat">次数</span>
+          <span data-i18n="rcp.load">加载 %</span>
+        </div>
+        <div class="rcp-grid rcp-row" id="rcpRow0">
+          <span class="rcp-idx">1</span>
+          <input id="rcpSpd0" class="rcp-inp" type="number" min="0" max="1000" step="50" data-tip="第 1 档目标转速 (rpm)，范围 1～1000">
+          <input id="rcpRep0" class="rcp-inp" type="number" min="0" max="20" step="1" data-tip="第 1 档运行次数（0 表示跳过该档）">
+          <div class="rcp-load-cell">
+            <input id="rcpLoadChk0" type="checkbox" data-tip="勾选启用第 1 档菱士达变频器加载；取消勾选则空载 (0%)">
+            <input id="rcpLoadPct0" class="rcp-inp rcp-pct" type="number" min="0" max="200" step="5" data-tip="第 1 档加载转矩百分比 (0～200%)">
+          </div>
+        </div>
+        <div class="rcp-grid rcp-row" id="rcpRow1">
+          <span class="rcp-idx">2</span>
+          <input id="rcpSpd1" class="rcp-inp" type="number" min="0" max="1000" step="50" data-tip="第 2 档目标转速 (rpm)，范围 1～1000">
+          <input id="rcpRep1" class="rcp-inp" type="number" min="0" max="20" step="1" data-tip="第 2 档运行次数（0 表示跳过该档）">
+          <div class="rcp-load-cell">
+            <input id="rcpLoadChk1" type="checkbox" data-tip="勾选启用第 2 档菱士达变频器加载；取消勾选则空载 (0%)">
+            <input id="rcpLoadPct1" class="rcp-inp rcp-pct" type="number" min="0" max="200" step="5" data-tip="第 2 档加载转矩百分比 (0～200%，如 75)">
+          </div>
+        </div>
+        <div class="rcp-grid rcp-row" id="rcpRow2">
+          <span class="rcp-idx">3</span>
+          <input id="rcpSpd2" class="rcp-inp" type="number" min="0" max="1000" step="50" data-tip="第 3 档目标转速 (rpm)，范围 1～1000">
+          <input id="rcpRep2" class="rcp-inp" type="number" min="0" max="20" step="1" data-tip="第 3 档运行次数（0 表示跳过该档）">
+          <div class="rcp-load-cell">
+            <input id="rcpLoadChk2" type="checkbox" data-tip="勾选启用第 3 档菱士达变频器加载；取消勾选则空载 (0%)">
+            <input id="rcpLoadPct2" class="rcp-inp rcp-pct" type="number" min="0" max="200" step="5" data-tip="第 3 档加载转矩百分比 (0～200%，如 103)">
+          </div>
+        </div>
+      </div>
+      <div class="rcp-foot">
+        <small id="rcpStatus" class="rcp-st">已同步</small>
+        <button id="btnSaveRecipeInit" class="xs-btn" data-i18n="rcp.saveInit" data-tip="将当前三档转速、次数与加载写入 init.m 作为默认值">存 init</button>
+        <button id="btnApplyRecipe" class="xs-btn btn-rcp-apply" data-i18n="rcp.apply" data-tip="免编译应用三档工况配方（已加载时立即写入目标机并同步 StopTime；未加载时暂存并在加载后自动写入）">应用配方</button>
+      </div>
+    </section>
   </aside>
 
   <div class="splitter-v" id="splitV" title="拖动调整左侧宽度"></div>
@@ -319,7 +366,7 @@
     <img src="mark.svg" alt="" width="36" height="36">
     <div>
       <h2 data-i18n="app.title">Speedgoat 上位机</h2>
-      <small data-i18n="author.sub">v0.6.4 · 无边框监控分屏式半实物台架上位机</small>
+      <small data-i18n="author.sub">v0.6.5 · 无边框监控分屏式半实物台架上位机</small>
     </div>
   </div>
   <dl>

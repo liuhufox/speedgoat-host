@@ -208,7 +208,7 @@ impl Host {
                 self.busy = false;
                 Ok(json!(true))
             }
-            "inspect_model" | "build_model" | "load_app" | "status" | "get_params" => {
+            "inspect_model" | "build_model" | "load_app" | "status" | "get_params" | "set_stop_time" => {
                 self.rpc(cmd, q)
             }
             "set_param" => {
@@ -317,7 +317,16 @@ impl Host {
                     None
                 };
 
-                self.rpc("start_run", json!({}))?;
+                let start_rpc_q = if let Some(st) = q
+                    .get("stop_time")
+                    .and_then(|v| v.as_f64())
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                {
+                    json!({ "stop_time": st })
+                } else {
+                    json!({})
+                };
+                self.rpc("start_run", start_rpc_q)?;
                 let start = Instant::now();
                 let mut scope_error = None;
                 if let Some(s) = &mut scope {
