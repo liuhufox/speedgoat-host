@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Speedgoat 上位机 v0.6.8 · 无边框监控分屏式真机半实物台架工作台
+   Speedgoat 上位机 v0.6.9 · 无边框监控分屏式真机半实物台架工作台
    ========================================================================== */
 :root,[data-theme="dark"]{
   color-scheme:dark;
@@ -117,6 +117,7 @@ button.red{background:var(--red);border-color:var(--red);color:#fff;font-weight:
 .cur-model-pill:hover{border-color:var(--accent);background:var(--hover)}
 .cur-model-pill.is-empty{color:var(--low);font-weight:400}
 .pill-btn{height:26px;padding:0 6px;border-radius:6px;font-size:11px;font-weight:500;background:var(--card-hi);display:inline-flex;align-items:center;gap:3px}
+.pill-btn.pill-sm{height:24px;padding:0 7px;font-size:10.5px}
 .pill-caret{height:26px;width:16px;padding:0;border-radius:0 6px 6px 0;border-left:0;background:var(--card-hi);color:var(--low);font-size:10px}
 .split-wrap{position:relative;display:inline-flex;align-items:center}
 .split-wrap>.pill-btn{border-radius:6px 0 0 6px}
@@ -182,7 +183,7 @@ button.red{background:var(--red);border-color:var(--red);color:#fff;font-weight:
 /* ========== 主工作区 ========== */
 .workbench{flex:1;min-height:0;display:flex;background:var(--bg)}
 .dock-left{
-  width:254px;min-width:200px;max-width:420px;flex:0 0 auto;
+  width:274px;min-width:220px;max-width:420px;flex:0 0 auto;
   display:flex;flex-direction:column;gap:8px;padding:8px 4px 8px 8px;
 }
 .dock-left.collapsed{display:none}
@@ -242,9 +243,14 @@ button.red{background:var(--red);border-color:var(--red);color:#fff;font-weight:
 }
 .dyn-live-bar strong{color:var(--text)}
 .plat-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.plat-name.plat-link{cursor:pointer}
+.plat-name.plat-link:hover{color:var(--accent-hi);text-decoration:underline}
+.plat-conn-btn{height:22px;padding:0 7px;font-size:11px;flex-shrink:0}
+.plat-conn-btn.is-conn{background:var(--green-bg);border-color:var(--green);color:var(--green);font-weight:600}
+.plat-conn-btn.is-conn:hover:enabled{background:var(--red-bg);border-color:var(--red);color:var(--red)}
 .plat-row small{color:var(--low);font:11px Consolas,"Microsoft YaHei UI",monospace;white-space:nowrap}
 .inline-port-wrap{display:inline-flex;align-items:center;gap:3px;flex-shrink:0}
-.inline-port-sel{height:22px;padding:0 4px;font:11px Consolas,"Microsoft YaHei UI",monospace;max-width:78px;border-radius:5px}
+.inline-port-sel{height:22px;padding:0 4px;font:11px Consolas,"Microsoft YaHei UI",monospace;max-width:64px;border-radius:5px;flex-shrink:0}
 .xs-icon-btn{width:22px;height:22px;padding:0;border-radius:5px;display:grid;place-items:center;font-size:12px;color:var(--low);background:var(--input)}
 .xs-icon-btn:hover:enabled{color:var(--text);background:var(--hover)}
 
@@ -314,12 +320,26 @@ button.red{background:var(--red);border-color:var(--red);color:#fff;font-weight:
 .strip-lbl select{height:22px;padding:0 5px;font-size:11px;max-width:140px}
 #delta{font:11px Consolas,"Microsoft YaHei UI",monospace;color:var(--low);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
+.hud-view-ctrls{margin-left:auto;display:flex;align-items:center;gap:6px;flex-shrink:0}
+.plot-body,.plot-sub{position:relative}
+.plot-hover-tip{
+  position:absolute;top:6px;z-index:25;pointer-events:none;
+  background:var(--surface);border:1px solid var(--edge-hi);border-radius:6px;
+  padding:4px 7px;box-shadow:var(--shadow);font:10.5px/1.45 Consolas,"Microsoft YaHei UI",monospace;
+  color:var(--text);white-space:nowrap;opacity:.94;
+}
+.plot-hover-tip .pht-t{color:var(--accent-hi);font-weight:700;margin-bottom:2px;border-bottom:1px solid var(--edge-soft);padding-bottom:1px}
+.plot-hover-tip .pht-row{display:flex;align-items:center;gap:5px;justify-content:space-between}
+.plot-hover-tip .pht-dot{width:7px;height:7px;border-radius:50%;flex:0 0 7px}
+.plot-hover-tip .pht-val{font-weight:600;margin-left:8px}
+
 /* ========== 零滚动条满屏监控分屏画布 ========== */
 .cctv-canvas{flex:1;min-height:180px;overflow:hidden;display:flex;flex-direction:column}
 .cctv-grid{
   flex:1;min-height:0;height:100%;display:grid;gap:7px;
 }
 .cctv-grid.layout-1x1{grid-template-columns:1fr;grid-template-rows:1fr}
+.cctv-grid.layout-1x2{grid-template-columns:1fr;grid-template-rows:repeat(2,minmax(0,1fr))}
 .cctv-grid.layout-2x2{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr))}
 .cctv-grid.layout-3x2{grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr))}
 .cctv-grid.layout-1p5{grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(3,minmax(0,1fr))}

@@ -52,6 +52,21 @@ pub struct Scope {
     trigger: Option<Instant>,
 }
 impl Scope {
+    pub fn probe(addr: SocketAddr) -> io::Result<String> {
+        let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+        tcp.set_nodelay(true)?;
+        tcp.set_read_timeout(Some(Duration::from_secs(2)))?;
+        tcp.set_write_timeout(Some(Duration::from_secs(2)))?;
+        let mut io = BufReader::new(tcp);
+        writeln!(io.get_mut(), "*IDN?")?;
+        let mut a = String::new();
+        io.by_ref().take(4096).read_line(&mut a)?;
+        let idn = a.trim().to_owned();
+        if idn.is_empty() {
+            return Err(invalid("示波器无 *IDN? 响应"));
+        }
+        Ok(idn)
+    }
     pub fn connect(addr: SocketAddr, channels: Vec<usize>, gains: Vec<u32>) -> io::Result<Self> {
         if channels.is_empty() || channels.len() > 3 || channels.len() != gains.len() {
             return Err(invalid("示波器须启用 1~3 个通道且与探头档位数量一致"));

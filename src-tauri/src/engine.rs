@@ -224,6 +224,17 @@ impl Host {
                 }
                 self.rpc(cmd, q)
             }
+            "probe_scope" => {
+                let addr_str = q["addr"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("192.168.8.2:5025");
+                let addr: std::net::SocketAddr = addr_str
+                    .parse()
+                    .map_err(|_| format!("示波器地址格式无效：{addr_str}"))?;
+                let idn = Scope::probe(addr).map_err(|e| format!("无法连接示波器 ({addr_str})：{e}"))?;
+                Ok(json!({ "idn": idn }))
+            }
             "meter" => {
                 self.meter = None;
                 if let Some(port) = q["port"].as_str().filter(|s| !s.is_empty()) {
@@ -270,7 +281,7 @@ impl Host {
                 if save_dyn {
                     let Some(m) = &self.meter else {
                         return Err(
-                            "已勾选扭矩仪存盘，但尚未连接 DYN-200 串口（请先配置串口或取消「扭矩」存盘勾）"
+                            "已勾选保存 DYN-200 数据，但尚未连接 DYN-200 扭矩传感器（请先在左上角连接或取消勾选）"
                                 .into(),
                         );
                     };

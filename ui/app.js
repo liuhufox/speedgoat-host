@@ -130,7 +130,7 @@ let connected = false, loaded = false, running = false, saving = false, pending 
 let locked = true, armedStop = false, stopBusy = false;
 let runGainLocked = true; // 运行中控制器增益默认上锁，防误触
 let targetAppName = "", targetStopTime = null;
-let path = "", port = "";
+let path = "", port = "", rtmConnected = false;
 let model = emptyModel(), scannedModels = [], loadSeq = 0;
 let view = null, key = "", params = {}, initial = {}, syncedIds = new Set();
 
@@ -141,7 +141,7 @@ let saveScope = localStorage.sgSaveScope === "1";
 let customSaveDir = localStorage.sgCustomSaveDir || "";
 
 // 监控分屏与时间窗
-let layoutMode = ["1x1", "2x2", "3x2", "1p5", "3x3"].includes(localStorage.sgLayout) ? localStorage.sgLayout : "2x2";
+let layoutMode = ["1x1", "1x2", "2x2", "3x2", "1p5", "3x3"].includes(localStorage.sgLayout) ? localStorage.sgLayout : "2x2";
 let maximizedPaneId = null;
 let timeWinMode = localStorage.sgTimeWinMode === "full" ? "full" : "roll";
 let timeWinSec = Math.max(0.5, Math.min(3600, Number(localStorage.sgTimeWinSec) || 5));
@@ -157,10 +157,9 @@ let scopeChannels = safeJsonParse(localStorage.scopeChannels, [2, 3, 4]);
 if (!Array.isArray(scopeChannels) || !scopeChannels.length) scopeChannels = [2, 3, 4];
 let scopeGains = safeJsonParse(localStorage.scopeGains, { 1: 100, 2: 100, 3: 100, 4: 100 });
 
-// 数据与游标
+// 采样与视图缩放状态
 let last = "", samples = [], data = [];
 let runSignalPaths = null;
-let measuring = false, cursors = [];
 let manualZoomed = false;
 
 function modelDirOf(slxPath) {
@@ -353,12 +352,11 @@ const sdiColors = ["#3b82f6", "#f59e0b", "#10b981", "#8b5cf6", "#06b6d4", "#ef44
 const syncGroup = uPlot.sync("sg-cctv-sync");
 let panes = [];
 let paneWidgets = new Map(); // paneId -> { kind, uplots: [{u, defs, box}], ... }
-let allSeriesMeta = [];
 
 // ========== 信号智能匹配（兼容新版 demo 与老版 FT/RESO） ==========
 const BUILTIN_SIGNALS = [
   { key: "builtin:rpm",    zh: "实测转速 n_meas (rpm)", en: "Measured Speed n_meas (rpm)", unit: "rpm", get: p => p?.rpm },
-  { key: "builtin:shaft",  zh: "转矩仪轴转速 (rpm)",    en: "Shaft Speed (rpm)",           unit: "rpm", get: p => p?.meter_valid ? p.shaft : null },
+  { key: "builtin:shaft",  zh: "DYN-200 轴转速 (rpm)",  en: "Shaft Speed (rpm)",           unit: "rpm", get: p => p?.meter_valid ? p.shaft : null },
   { key: "builtin:torque", zh: "轴端扭矩 (N·m)",        en: "Shaft Torque (N·m)",          unit: "N·m", get: p => p?.meter_valid ? p.torque : null },
   { key: "builtin:power",  zh: "机械功率 (W)",          en: "Mech Power (W)",              unit: "W",   get: p => p?.meter_valid ? p.power : null },
   { key: "builtin:time",   zh: "运行时间 (s)",          en: "Elapsed Time (s)",            unit: "s",   get: p => p?.t }
@@ -535,7 +533,7 @@ function visiblePaneList() {
     if (hit) return [hit];
     maximizedPaneId = null;
   }
-  const n = layoutMode === "1x1" ? 1 : layoutMode === "2x2" ? 4 : (layoutMode === "3x2" || layoutMode === "1p5") ? 6 : 9;
+  const n = layoutMode === "1x1" ? 1 : layoutMode === "1x2" ? 2 : layoutMode === "2x2" ? 4 : (layoutMode === "3x2" || layoutMode === "1p5") ? 6 : 9;
   return panes.slice(0, n);
 }
 
@@ -582,8 +580,6 @@ function signalLabel(sigKey) {
 let dragPaneId = null;
 
 function renderDashboard(preserveUi = false) {
-  const prevCursors = preserveUi ? cursors.slice() : [];
-  const prevMeasureIdx = preserveUi ? +($("measureSeries")?.value || 0) : 0;
   const prevVis = new Map();
   if (preserveUi) {
     for (const [id, w] of paneWidgets.entries()) {
@@ -595,8 +591,6 @@ function renderDashboard(preserveUi = false) {
     if (w.uplots) w.uplots.forEach(up => up.u?.destroy());
   }
   paneWidgets.clear();
-  allSeriesMeta = [];
-  cursors = prevCursors;
 
   const grid = $("cctvGrid");
   grid.replaceChildren();
@@ -723,11 +717,6 @@ function renderDashboard(preserveUi = false) {
     }
   });
 
-  options("measureSeries", allSeriesMeta.map((m, i) => [i, m.label]), preserveUi ? Math.min(prevMeasureIdx, Math.max(0, allSeriesMeta.length - 1)) : 0);
-  if (preserveUi && cursors.length) {
-    for (const w of paneWidgets.values()) if (w.uplots) w.uplots.forEach(up => drawMarkers(up.u));
-  }
-  updateMeasureText();
   updateAllLive(data.length ? data.at(-1) : null);
   requestAnimationFrame(resizeAllCharts);
 }
@@ -859,6 +848,10 @@ function renderPlotPane(pane, container, legBox, el, gridStroke, axisStroke, sav
       { ...axisStyle, scale: "y", size: 44 }
     ];
 
+    const tip = make("div", plotBox, null, "plot-hover-tip");
+    tip.hidden = true;
+    plotBox.addEventListener("mouseleave", () => { tip.hidden = true; });
+
     const u = new uPlot({
       width: Math.max(180, plotBox.clientWidth || 320),
       height: Math.max(80, plotBox.clientHeight || 160),
@@ -867,15 +860,44 @@ function renderPlotPane(pane, container, legBox, el, gridStroke, axisStroke, sav
       scales, axes,
       series: [{}, ...defs.map(d => ({ label: d.label, stroke: d.stroke, width: d.width, dash: d.dash, show: d.show !== false }))],
       hooks: {
-        draw: [self => drawMarkers(self)],
-        setSelect: [self => { if (self.select.width > 4) manualZoomed = true; }]
+        setSelect: [self => { if (self.select.width > 4) manualZoomed = true; }],
+        setCursor: [self => {
+          const idx = self.cursor.idx;
+          if (idx == null || !data.length || idx < 0 || idx >= data.length || self.cursor.left < 0) {
+            tip.hidden = true;
+            return;
+          }
+          const row = data[idx];
+          let html = `<div class="pht-t">t = ${Number(row.t).toFixed(3)} s</div>`;
+          let shownAny = false;
+          defs.forEach((d, i) => {
+            if (!self.series[i + 1]?.show) return;
+            const v = d.get(row);
+            const vs = Number.isFinite(v) ? (Math.abs(v) >= 100 ? v.toFixed(1) : v.toFixed(3)) : "—";
+            html += `<div class="pht-row"><i style="background:${d.stroke}"></i><span>${d.label}</span><b>${vs}</b></div>`;
+            shownAny = true;
+          });
+          if (!shownAny) { tip.hidden = true; return; }
+          tip.innerHTML = html;
+          tip.hidden = false;
+          const overRect = self.over.getBoundingClientRect();
+          const boxRect = plotBox.getBoundingClientRect();
+          const cx = (overRect.left - boxRect.left) + self.cursor.left;
+          const cy = (overRect.top - boxRect.top) + Math.max(4, self.cursor.top);
+          const tw = tip.offsetWidth || 120;
+          const th = tip.offsetHeight || 48;
+          let left = cx + 12;
+          if (left + tw > plotBox.clientWidth - 6) left = Math.max(6, cx - tw - 12);
+          const top = Math.min(Math.max(6, cy - th / 2), Math.max(6, plotBox.clientHeight - th - 6));
+          tip.style.left = left + "px";
+          tip.style.top = top + "px";
+        }]
       }
     }, colsFor(data, defs), plotBox);
     applyTimeWindow(u, data);
 
     // 仿 MATLAB 图例点击显隐单条曲线
     defs.forEach((d, idx) => {
-      allSeriesMeta.push({ label: `${t("preset." + pane.preset)} · ${d.label}`, get: d.get });
       const btn = make("button", legBox);
       make("i", btn).style.background = d.stroke;
       btn.append(d.label);
@@ -896,15 +918,6 @@ function renderPlotPane(pane, container, legBox, el, gridStroke, axisStroke, sav
         };
       }
     });
-
-    u.over.onclick = ev => {
-      if (!measuring || !data.length) return;
-      const idx = u.posToIdx(ev.clientX - u.over.getBoundingClientRect().left);
-      if (cursors.length === 2) cursors = [];
-      if (data[idx]) cursors.push(idx);
-      for (const w of paneWidgets.values()) if (w.uplots) w.uplots.forEach(up => drawMarkers(up.u));
-      updateMeasureText();
-    };
 
     uplots.push({ u, defs, box: plotBox });
   });
@@ -1390,17 +1403,6 @@ function updateAllLive(point) {
   }
 }
 
-function drawMarkers(u) {
-  u.over.querySelectorAll(".mark").forEach(x => x.remove());
-  cursors.forEach((i, k) => {
-    if (!data[i]) return;
-    const x = u.valToPos(data[i].t, "x");
-    if (x < 0 || x > u.over.clientWidth) return;
-    const mark = make("div", u.over, null, "mark");
-    mark.style.left = x + "px"; make("span", mark, k ? "B" : "A");
-  });
-}
-
 function resizeAllCharts() {
   for (const w of paneWidgets.values()) {
     if (w.uplots) {
@@ -1429,31 +1431,6 @@ function resetZoom() {
   refreshPlotsNow();
 }
 on("fit", resetZoom);
-on("cursor", () => {
-  measuring = !measuring; cursors = [];
-  $("cursor").classList.toggle("btn-accent", measuring);
-  for (const w of paneWidgets.values()) if (w.uplots) w.uplots.forEach(up => drawMarkers(up.u));
-  updateMeasureText();
-});
-$("measureSeries").onchange = updateMeasureText;
-
-function updateMeasureText() {
-  if (!measuring) { show("delta", t("meas.idle")); return; }
-  const [iA, iB] = cursors; const a = data[iA], b = data[iB]; const m = allSeriesMeta[+$("measureSeries").value || 0];
-  if (!a) { show("delta", t("meas.pick")); return; }
-  if (!b) { show("delta", t("meas.pickB", { t: a.t.toFixed(3) })); return; }
-  if (!m) return;
-  const lo = Math.min(iA, iB), hi = Math.max(iA, iB);
-  let sum = 0, sq = 0, cnt = 0, mn = Infinity, mx = -Infinity;
-  for (let k = lo; k <= hi; k++) {
-    const y = m.get(data[k]);
-    if (Number.isFinite(y)) { sum += y; sq += y * y; cnt++; if (y < mn) mn = y; if (y > mx) mx = y; }
-  }
-  const yA = m.get(a), yB = m.get(b);
-  const f = v => Number.isFinite(v) ? v.toFixed(3) : "—";
-  const dy = (Number.isFinite(yA) && Number.isFinite(yB)) ? (yB - yA).toFixed(3) : "—";
-  show("delta", `A=${a.t.toFixed(3)}s B=${b.t.toFixed(3)}s | Δt=${Math.abs(b.t - a.t).toFixed(3)}s | Δy=${dy} | Mean=${f(cnt ? sum / cnt : NaN)} | RMS=${f(cnt ? Math.sqrt(sq / cnt) : NaN)} | Pk-Pk=${f(cnt ? mx - mn : NaN)}`);
-}
 
 // ========== 监控分屏 & 自定义时间窗控件 ==========
 document.querySelectorAll("#layoutBar button").forEach(btn => {
@@ -1658,7 +1635,7 @@ function renderBuildCfgTable() {
       );
       if (goBuild) {
         if (!connected) {
-          log("当前未连接真机：请先点击「连接真机」，再点击顶栏「编译并加载」", true);
+          log("当前未连接目标机：请先在左上角连接 Speedgoat 目标机，再点击顶栏「编译并加载」", true);
         } else {
           await work(() => doBuild(true, true));
         }
@@ -2052,7 +2029,6 @@ function selectModel(m, keepPanes = false) {
   stagedRecipe = null;
   recipeDirty = false;
   updateCurModelBadge();
-  show("appMetaText", t("meta.summary", { sig: m.signals.length, par: m.params.length, irq: m.irq ? " · IRQ" : "" }));
   show("sigCount", m.signals.length);
   renderTree(); renderPresets(); renderTable(); sync(); syncRecipeCardFromModel();
   renderDashboard(keepPanes);
@@ -2135,7 +2111,7 @@ on("connect", () => work(async () => {
   if (connected) {
     if (running || saving) throw Error("运行或归档期间禁止断开连接，请先安全停机");
     await request("disconnect");
-    connected = loaded = running = saving = armedStop = false; targetAppName = ""; targetStopTime = null; port = "";
+    connected = loaded = running = saving = armedStop = false; targetAppName = ""; targetStopTime = null;
     log("已断开 Speedgoat TargetPC1");
   } else {
     log("正在后台无弹窗启动 R2019a 并连接 TargetPC1 (192.168.7.1) …");
@@ -2152,15 +2128,6 @@ on("connect", () => work(async () => {
       loaded = !!path && targetAppName === model.name;
     }
     if (isRun) { locked = true; runGainLocked = true; setPhase("Running"); }
-    // 若左侧已选定 DYN-200 串口且尚未打开，顺手一并连上
-    const pickedCom = $("inlinePort")?.value || "";
-    if (pickedCom && port !== pickedCom) {
-      try {
-        await connectDynPort(pickedCom, true);
-      } catch (e) {
-        log(`Speedgoat 已连，但 DYN-200 (${pickedCom}) 打开失败 · ${e}`, true);
-      }
-    }
     log(`TargetPC1 已连接 · 状态: ${r?.status || "stopped"} · 当前应用: ${targetAppName || "空"}`);
     if (!isRun) await syncTargetAppStatus();
   }
@@ -2248,10 +2215,12 @@ on("start", () => work(async () => {
     const vals = readRecipeCardValues();
     await applyRecipeValues(vals, true);
   }
+  if (saveDyn && !port) throw Error("已勾选保存 DYN-200 数据，请先在左上角连接 DYN-200 扭矩传感器（或取消勾选 DYN-200）");
+  if (saveScope && !rtmConnected) throw Error("已勾选保存示波器数据，请先在左上角连接 RTM2054 示波器（或取消勾选示波器）");
   const speedPath = autoSpeedPath(model);
   const rcpSummary = formatRecipeSummary();
-  const saveSummary = [saveSg ? "Speedgoat 10kHz" : null, saveDyn && port ? "DYN-200 扭矩" : null, saveScope ? "RTM2054 示波器" : null].filter(Boolean).join(" + ") || "仅屏幕查看（不落盘）";
-  if (!await confirmAction("启动实验", `模型：${model.name}${rcpSummary ? `\n实验工况：${rcpSummary}` : ""}\n停机安全门限：≤ 100 rpm（自动绑定 ${speedPath ? speedPath.split("/").pop() : "n_meas"}）\n停机存盘：${saveSummary}\n保存目录：${effectiveSaveRoot()}${saveScope ? "\n\n示波器测零期间请确保电机静止。" : ""}`, "启动实验")) return;
+  const saveSummary = [saveSg ? "Speedgoat 10kHz" : null, saveDyn && port ? "DYN-200 扭矩传感器" : null, saveScope ? "RTM2054 示波器" : null].filter(Boolean).join(" + ") || "仅屏幕查看（不保存文件）";
+  if (!await confirmAction("启动实验", `模型：${model.name}${rcpSummary ? `\n实验工况：${rcpSummary}` : ""}\n停机安全门限：≤ 100 rpm（自动绑定 ${speedPath ? speedPath.split("/").pop() : "n_meas"}）\n保存数据：${saveSummary}\n保存目录：${effectiveSaveRoot()}${saveScope ? "\n\n示波器测零期间请确保电机静止。" : ""}`, "启动实验")) return;
   if (startSeq !== loadSeq || !loaded) { log("模型状态已变化，本次启动已取消", true); return; }
 
   samples = []; data = []; armedStop = false; manualZoomed = false;
@@ -2338,46 +2307,55 @@ function currentMeterCfg() {
 async function connectDynPort(nextPort, silent = false) {
   await request("meter", { port: nextPort, cfg: currentMeterCfg() });
   port = nextPort;
-  if ($("inlinePort")) $("inlinePort").value = port;
+  if ($("inlinePort") && port) $("inlinePort").value = port;
   if ($("port")) $("port").value = port;
   sync();
-  if (!silent) log(port ? `DYN-200 扭矩仪已连接 (${port})` : "DYN-200 扭矩仪已断开");
+  if (!silent) log(port ? `DYN-200 扭矩传感器已连接 (${port})` : "DYN-200 扭矩传感器已断开");
 }
 async function fillPorts() {
   const avail = await invoke("ports").catch(() => []);
-  const list = [["", t("opt.portOff")], ...avail];
-  options("port", list, port);
-  options("inlinePort", list, port);
+  const prevInline = $("inlinePort")?.value || port;
+  options("port", [["", t("opt.portOff")], ...avail], port);
+  const inlineList = avail.length ? avail : [["", lang === "en" ? "No COM" : "无串口"]];
+  options("inlinePort", inlineList, port || prevInline || (avail[0] || ""));
 }
 on("refreshPorts", fillPorts);
-on("btnInlineRefresh", async () => { await fillPorts(); log("已刷新本机可用串口列表"); });
 if ($("inlinePort")) {
-  $("inlinePort").onchange = safe(async () => {
-    const nextPort = $("inlinePort").value;
-    try {
-      await connectDynPort(nextPort, false);
-    } catch (e) {
-      $("inlinePort").value = port;
-      throw e;
-    }
-  });
+  $("inlinePort").onmousedown = () => { if (!port && !running && !saving && !pending) fillPorts(); };
+  $("inlinePort").onfocus = () => { if (!port && !running && !saving && !pending) fillPorts(); };
 }
+on("btnConnDyn", () => work(async () => {
+  if (port) {
+    await connectDynPort("", false);
+  } else {
+    const picked = $("inlinePort")?.value || "";
+    if (!picked) throw Error("未检测到可用 COM 口，请检查 DYN-200 USB 串口线后重试");
+    await connectDynPort(picked, false);
+  }
+}));
+on("btnConnRtm", () => work(async () => {
+  if (rtmConnected) {
+    rtmConnected = false;
+    sync();
+    log("已断开 RTM2054 示波器");
+  } else {
+    log(`正在检测 RTM2054 示波器 (${scopeAddr}) …`);
+    const r = await request("probe_scope", { addr: scopeAddr });
+    rtmConnected = true;
+    sync();
+    log(`RTM2054 示波器已连接 (${scopeAddr})${r?.idn ? ` · ${r.idn}` : ""}`);
+  }
+}));
 const openDevices = async () => {
-  await fillPorts(); $("scopeAddr").value = scopeAddr; $("autoScope").checked = saveScope;
+  await fillPorts(); $("scopeAddr").value = scopeAddr;
   for (let i = 1; i <= 4; i++) { $("en" + i).checked = scopeChannels.includes(i); $("ch" + i).value = String(scopeGains[i] || 100); }
   updateTrigHint();
   if ($("dynDlgLed")) $("dynDlgLed").className = "led" + (port ? " on" : "");
   show("dynDlgState", port ? `已连接 ${port}` : "未连接串口");
   $("device").showModal();
 };
-if ($("rowDyn")) {
-  $("rowDyn").onclick = safe(async ev => {
-    if (ev.target.closest("select, button") || running || saving || pending) return;
-    await openDevices();
-  });
-}
-if ($("rowRtm")) {
-  $("rowRtm").onclick = safe(async () => {
+for (const id of ["lblDyn", "lblRtm", "btnCfgRtm"]) {
+  if ($(id)) $(id).onclick = safe(async () => {
     if (running || saving || pending) return;
     await openDevices();
   });
@@ -2387,9 +2365,9 @@ on("apply", async () => {
   if (en.length < 1 || en.length > 3) throw Error("示波器须启用 1–3 个通道");
   const nextPort = $("port").value;
   await connectDynPort(nextPort, true);
-  saveScope = $("autoScope").checked; localStorage.sgSaveScope = saveScope ? "1" : "0";
-  syncSaveChecks();
-  scopeAddr = localStorage.scopeAddr = $("scopeAddr").value.trim() || "192.168.8.2:5025";
+  const nextAddr = $("scopeAddr").value.trim() || "192.168.8.2:5025";
+  if (nextAddr !== scopeAddr) rtmConnected = false;
+  scopeAddr = localStorage.scopeAddr = nextAddr;
   scopeChannels = en; localStorage.scopeChannels = JSON.stringify(scopeChannels);
   for (let i = 1; i <= 4; i++) scopeGains[i] = +$("ch" + i).value;
   localStorage.scopeGains = JSON.stringify(scopeGains);
@@ -2414,14 +2392,13 @@ function applyLang(next, announce = false) {
   updateCurModelBadge();
   updateSaveDirHints();
   if ($("port").options.length && $("port").options[0].value === "") $("port").options[0].text = t("opt.portOff");
-  if ($("inlinePort")?.options.length && $("inlinePort").options[0].value === "") $("inlinePort").options[0].text = t("opt.portOff");
+  if ($("inlinePort")?.options.length && $("inlinePort").options[0].value === "") $("inlinePort").options[0].text = lang === "en" ? "No COM" : "无串口";
 
   setPhase(currentPhase);
   if (model && view) {
-    show("appMetaText", t("meta.summary", { sig: model.signals.length, par: model.params.length, irq: model.irq ? " · IRQ" : "" }));
     renderTree(); renderTable(); renderDashboard(true);
   }
-  updateTrigHint(); updateMeasureText(); sync();
+  updateTrigHint(); sync();
   if (announce) log(t("log.langSwitched"));
 }
 
@@ -2460,11 +2437,23 @@ on("btnAboutCheckUpd", async () => {
 // ========== 防呆状态同步 ==========
 function sync() {
   const busy = running || saving || pending;
-  for (const k of ["open", "inlinePort", "btnInlineRefresh", "install", "retry", "menuDaq", "btnSaveDir", "btnSaveDirMore", "btnAboutCheckUpd", "chkSaveSg", "chkSaveDyn", "chkSaveScope", "reset"]) {
+  for (const k of ["open", "install", "retry", "menuDaq", "btnSaveDir", "btnSaveDirMore", "btnAboutCheckUpd", "chkSaveSg", "chkSaveDyn", "chkSaveScope", "reset", "btnCfgRtm"]) {
     if ($(k)) $(k).disabled = busy;
   }
-  $("connect").disabled = pending || running || saving;
+  if ($("inlinePort")) $("inlinePort").disabled = busy || !!port;
+  $("connect").disabled = busy;
+  $("connect").classList.toggle("is-conn", connected);
   show("connectLabel", connected ? t("btn.disconnect") : t("btn.connect"));
+  if ($("btnConnDyn")) {
+    $("btnConnDyn").disabled = busy;
+    $("btnConnDyn").classList.toggle("is-conn", !!port);
+    $("btnConnDyn").textContent = port ? t("btn.disconnect") : t("btn.connect");
+  }
+  if ($("btnConnRtm")) {
+    $("btnConnRtm").disabled = busy;
+    $("btnConnRtm").classList.toggle("is-conn", rtmConnected);
+    $("btnConnRtm").textContent = rtmConnected ? t("btn.disconnect") : t("btn.connect");
+  }
   $("build").disabled = $("buildMore").disabled = busy || !path || !connected;
   $("buildDot").hidden = !(path && model.needs_rebuild);
   $("start").disabled = busy || !loaded;
@@ -2480,15 +2469,10 @@ function sync() {
   $("menuCancelArm").hidden = !armedStop;
   $("lamp").className = "led" + (running ? " on" : "");
 
-  $("connDot").className = "led" + (connected ? " on" : "");
-  show("connText", loaded ? t("conn.loaded") : connected ? t("conn.online") : t("conn.offline"));
-  show("modelTag", loaded ? t("tag.loaded") : connected ? t("tag.online") : t("tag.offline"));
-  show("rtm", saveScope ? t("rtm.ready", { chs: scopeChannels.join("/") }) : t("rtm.off"));
-  show("slrt", connected ? (targetAppName || "R2019a") : t("slrt.offline"));
   show("sbModel", model.name);
   $("ledTarget").className = "led" + (connected ? " on" : "");
   $("ledDyn").className = "led" + (port ? " on" : "");
-  $("ledRtm").className = "led" + (saveScope ? " on" : "");
+  $("ledRtm").className = "led" + (rtmConnected ? " on" : "");
 }
 
 async function work(fn) {
@@ -2624,7 +2608,7 @@ async function init() {
     if (!r.saved_any) {
       setPhase("Done");
       $("confirmStop").close(); $("retry").hidden = true;
-      log("实验已安全停机（本次未勾选存盘，波形保留在当前画面供查看）");
+      log("实验已安全停机（本次未勾选保存数据，波形保留在当前画面供查看）");
     } else {
       setPhase(r.errors.length ? "Partial" : "Saved");
       $("confirmStop").close(); $("retry").hidden = !r.errors.length;
