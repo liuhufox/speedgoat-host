@@ -147,9 +147,18 @@ pub fn scan(root: Option<&Path>) -> Vec<ModelItem> {
             let desktop = Path::new(&home).join("Desktop");
             if let Ok(entries) = fs::read_dir(&desktop) {
                 for entry in entries.flatten() {
-                    let candidate = entry.path().join("10_Models/speedgoat");
+                    let ep = entry.path();
+                    if !ep.is_dir() {
+                        continue;
+                    }
+                    let candidate = ep.join("10_Models/speedgoat");
                     if candidate.is_dir() && !roots.contains(&candidate) {
                         roots.push(candidate);
+                    }
+                    if (ep.join("normal_demo").is_dir() || ep.join("ft_demo").is_dir())
+                        && !roots.contains(&ep)
+                    {
+                        roots.push(ep);
                     }
                 }
             }

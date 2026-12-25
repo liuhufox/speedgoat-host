@@ -72,6 +72,7 @@ document.addEventListener("click", ev => {
   if (!ev.target.closest(".split-wrap")) {
     $("buildMenu").hidden = true;
     $("stopMenu").hidden = true;
+    if ($("saveDirMenu")) $("saveDirMenu").hidden = true;
   }
   if (!ev.target.closest(".settings-wrap")) {
     $("settingsMenu").hidden = true;
@@ -133,10 +134,11 @@ let path = "", port = "";
 let model = emptyModel(), scannedModels = [], loadSeq = 0;
 let view = null, key = "", params = {}, initial = {}, syncedIds = new Set();
 
-// 3 路独立停机存盘勾
+// 3 路独立停机保存勾 + 自定义固定保存文件夹（留空则默认跟随当前模型 ./file_scopes）
 let saveSg = localStorage.sgSaveSg !== "0";
 let saveDyn = localStorage.sgSaveDyn !== "0";
 let saveScope = localStorage.sgSaveScope === "1";
+let customSaveDir = localStorage.sgCustomSaveDir || "";
 
 // 监控分屏与时间窗
 let layoutMode = ["1x1", "2x2", "3x2", "1p5", "3x3"].includes(localStorage.sgLayout) ? localStorage.sgLayout : "2x2";
@@ -167,13 +169,26 @@ function modelDirOf(slxPath) {
   return idx > 0 ? slxPath.slice(0, idx) : "";
 }
 function effectiveSaveRoot() {
+  if (customSaveDir) return customSaveDir;
   const md = modelDirOf(path);
   return md ? `${md}\\file_scopes` : "./file_scopes";
 }
 function updateSaveDirHints() {
   const root = effectiveSaveRoot();
+  const isCustom = !!customSaveDir;
   if ($("btnSaveDir")) {
-    $("btnSaveDir").dataset.tip = `直接打开模型相对存盘目录：${root}\n每次停机存盘自动按「时间戳_模型名」建子文件夹`;
+    $("btnSaveDir").classList.toggle("is-custom", isCustom);
+    $("btnSaveDir").dataset.tip = isCustom
+      ? `打开已指定的固定保存目录：${root}\n（点击右侧 ▾ 可切回默认跟随模型 ./file_scopes）`
+      : `打开当前保存目录（默认跟随模型）：${root}\n每次保存自动按「时间戳_模型名」建子文件夹`;
+  }
+  show("chkSaveFollow", isCustom ? "" : "✓");
+  show("chkSaveCustom", isCustom ? "✓" : "");
+  if ($("lblSaveCustom")) {
+    const shortName = isCustom ? (customSaveDir.split(/[\\/]/).filter(Boolean).pop() || customSaveDir) : "";
+    $("lblSaveCustom").textContent = isCustom
+      ? (lang === "en" ? `Pinned (${shortName})…` : `固定目录 (${shortName})…`)
+      : t("save.custom");
   }
 }
 function autoSpeedPath(m) {
@@ -1040,8 +1055,8 @@ function setRecipeStatus(text, cls = "") {
 }
 
 function refreshRecipeCardVisuals() {
-  const card = $("recipeCard");
-  if (!card || card.hidden) return;
+  const slotsWrap = $("rcpSlotsWrap");
+  if (!slotsWrap || slotsWrap.hidden) return;
   const lockedUi = running || saving || pending;
   const speeds = [], repeats = [], torques = [];
   for (let i = 0; i < 3; i++) {
@@ -1062,7 +1077,9 @@ function refreshRecipeCardVisuals() {
   if ($("btnLoadPresetDel")) $("btnLoadPresetDel").disabled = lockedUi || !sel || sel.value === "__custom__";
 
   const dur = computeRecipeDurationFromVals(speeds, repeats, torques);
-  show("recipeDurBadge", dur ? (lang === "en" ? `~${dur.toFixed(1)} s` : `预计 ${dur.toFixed(1)} s`) : "— s");
+  if (!running) {
+    show("hudTotal", dur ? `/ ${dur.toFixed(1)} s` : "/ — s");
+  }
   $("btnApplyRecipe").disabled = lockedUi;
   $("btnSaveRecipeInit").disabled = lockedUi || !path;
   if (running || saving) {
@@ -1071,14 +1088,17 @@ function refreshRecipeCardVisuals() {
 }
 
 function syncRecipeCardFromModel() {
-  const card = $("recipeCard");
-  if (!card) return;
+  const slotsWrap = $("rcpSlotsWrap");
+  if (!slotsWrap) return;
   const pSpd = findParamEntryByLeaf("EXP_SPEED_RPM");
   const pRep = findParamEntryByLeaf("EXP_REPEAT_COUNT");
   const pTrq = findParamEntryByLeaf("EXP_TORQUE_PCT");
   const ok = !!(pSpd && pRep && pTrq && pSpd.rows * pSpd.cols === 3 && pRep.rows * pRep.cols === 3 && pTrq.rows * pTrq.cols === 3);
-  card.hidden = !ok;
-  if (!ok) return;
+  slotsWrap.hidden = !ok;
+  if (!ok) {
+    updateHud(data.length ? data.at(-1) : null);
+    return;
+  }
   const speeds = getParamVecByLeaf("EXP_SPEED_RPM") || [200, 500, 1000];
   const repeats = getParamVecByLeaf("EXP_REPEAT_COUNT") || [1, 1, 0];
   const torques = getParamVecByLeaf("EXP_TORQUE_PCT") || [0, 0, 0];
@@ -2031,19 +2051,35 @@ function selectModel(m, keepPanes = false) {
 
   stagedRecipe = null;
   recipeDirty = false;
+  updateCurModelBadge();
   show("appMetaText", t("meta.summary", { sig: m.signals.length, par: m.params.length, irq: m.irq ? " · IRQ" : "" }));
   show("sigCount", m.signals.length);
   renderTree(); renderPresets(); renderTable(); sync(); syncRecipeCardFromModel();
   renderDashboard(keepPanes);
 }
 
+function updateCurModelBadge() {
+  const el = $("curModelBadge");
+  if (!el) return;
+  if (!path) {
+    el.textContent = t("opt.selectModel");
+    el.classList.add("is-empty");
+    el.dataset.tip = "当前未选择模型；点击此处或右侧「选择模型」选取 .slx，也可直接将 .slx 拖进窗口";
+  } else {
+    el.textContent = `${model.name}.slx${model.irq ? " · IRQ" : ""}`;
+    el.classList.remove("is-empty");
+    el.dataset.tip = `当前模型：${model.name}.slx\n路径：${path}\n点击可重新选择其他 .slx 模型`;
+  }
+}
+
 async function openModelPath(file) {
   const seq = ++loadSeq;
-  if (!file) { path = ""; loaded = false; selectModel(emptyModel()); return; }
+  if (!file) { path = ""; loaded = false; selectModel(emptyModel()); return false; }
   try {
     const meta = await invoke("inspect", { path: file });
-    if (seq !== loadSeq) return;
+    if (seq !== loadSeq) return false;
     path = file;
+    localStorage.sgLastModelPath = file;
     loaded = connected && targetAppName === meta.name;
     const tpCount = meta.signals.filter(s => s.test_point).length;
     if (!meta.signals.length && !meta.params.length) {
@@ -2052,34 +2088,28 @@ async function openModelPath(file) {
       log(`已加载 ${meta.name}：${meta.signals.length} 信号（${tpCount} TestPoint）/ ${meta.params.length} 参数${meta.needs_rebuild ? " · 检测到未编译改动" : " · .mldatx 已最新"}`);
     }
     selectModel(meta);
+    return true;
   } catch (e) {
-    if (seq !== loadSeq) return;
+    if (seq !== loadSeq) return false;
     path = file; loaded = false;
     log("尚未检测到 bio/pt 编译表（连接真机后点击「编译并加载」即可生成）· " + e, true);
-    selectModel(emptyModel(file.split("\\").pop()));
+    selectModel(emptyModel(file.split("\\").pop().replace(/\.slx$/i, "")));
+    return false;
   }
-}
-
-async function refreshModelList(extraItem = null) {
-  scannedModels = await invoke("scan_models", { root: null });
-  if (extraItem && !scannedModels.some(m => m.path === extraItem.path)) scannedModels.unshift(extraItem);
-  const list = [["", t("opt.selectModel")]];
-  for (const m of scannedModels) list.push([m.path, m.label + (m.has_meta ? (m.irq ? " [IRQ]" : "") : " [未编译]")]);
-  options("modelList", list, path);
-  $("modelList").onchange = safe(async () => { await openModelPath($("modelList").value); });
 }
 
 on("open", async () => {
-  const file = await T.dialog.open({ multiple: false, filters: [{ name: "Simulink 模型", extensions: ["slx"] }] });
-  if (file) {
-    await openModelPath(file);
-    if (!scannedModels.some(m => m.path === file)) {
-      scannedModels.unshift({ label: file.split("\\").pop(), name: file.split("\\").pop(), path: file, has_meta: true, irq: false });
-      await refreshModelList();
-    }
-    $("modelList").value = file;
-  }
+  if (running || saving || pending) { log("运行或归档中禁止切换模型", true); return; }
+  const file = await T.dialog.open({
+    multiple: false,
+    defaultPath: modelDirOf(path) || undefined,
+    filters: [{ name: "Simulink 模型 (.slx)", extensions: ["slx"] }]
+  });
+  if (file) await openModelPath(file);
 });
+if ($("curModelBadge")) {
+  $("curModelBadge").onclick = () => { if (!running && !saving && !pending) $("open").click(); };
+}
 
 // ========== 工程控制：Connect（带开机智能 Load/Build 提醒）/ Build / Load / Start / Stop ==========
 async function syncTargetAppStatus() {
@@ -2214,7 +2244,7 @@ on("force", async () => { if (!$("isolated").checked) return; $("confirmStop").c
 
 on("start", () => work(async () => {
   const startSeq = loadSeq;
-  if (recipeDirty && !$("recipeCard").hidden) {
+  if (recipeDirty && $("rcpSlotsWrap") && !$("rcpSlotsWrap").hidden) {
     const vals = readRecipeCardValues();
     await applyRecipeValues(vals, true);
   }
@@ -2238,6 +2268,7 @@ on("start", () => work(async () => {
   const stopTimeEst = computeOnlineRecipeStopTime();
   const dir = await request("start", {
     model_dir: modelDirOf(path), model_name: model.name,
+    custom_save_dir: customSaveDir || null,
     save_sg: saveSg, save_dyn: saveDyn, save_scope: saveScope,
     scope_addr: scopeAddr, scope_channels: scopeChannels, gain: gains,
     speed: speedPath, tail: "", signals: rpcSignals,
@@ -2251,10 +2282,42 @@ on("start", () => work(async () => {
   setPhase("Running");
 }));
 
-on("btnSaveDir", async () => {
-  const target = last || (modelDirOf(path) ? `${modelDirOf(path)}\\file_scopes` : "");
-  if (!target) throw Error("请先打开或选择一个本地 .slx 模型");
+async function openActiveSaveFolder() {
+  const target = last || (customSaveDir ? customSaveDir : (modelDirOf(path) ? `${modelDirOf(path)}\\file_scopes` : ""));
+  if (!target) throw Error("请先选择模型或指定固定保存文件夹");
   await invoke("open_folder", { path: target });
+}
+on("btnSaveDir", openActiveSaveFolder);
+if ($("btnSaveDirMore")) {
+  $("btnSaveDirMore").onclick = ev => {
+    ev.stopPropagation();
+    $("saveDirMenu").hidden = !$("saveDirMenu").hidden;
+    $("buildMenu").hidden = $("stopMenu").hidden = $("settingsMenu").hidden = true;
+  };
+}
+on("menuOpenSaveDir", async () => { $("saveDirMenu").hidden = true; await openActiveSaveFolder(); });
+on("menuSaveFollow", () => {
+  $("saveDirMenu").hidden = true;
+  customSaveDir = "";
+  localStorage.removeItem("sgCustomSaveDir");
+  last = "";
+  updateSaveDirHints();
+  log(`保存目录已设为：默认跟随当前模型 (${effectiveSaveRoot()})`);
+});
+on("menuSaveCustom", async () => {
+  $("saveDirMenu").hidden = true;
+  const picked = await T.dialog.open({
+    directory: true,
+    multiple: false,
+    defaultPath: customSaveDir || modelDirOf(path) || undefined
+  });
+  if (picked) {
+    customSaveDir = picked;
+    localStorage.sgCustomSaveDir = picked;
+    last = "";
+    updateSaveDirHints();
+    log(`已指定固定保存文件夹：${picked}`);
+  }
 });
 on("retry", async () => { await request("retry_export"); log("已重新导出 File Scope"); $("retry").hidden = true; });
 
@@ -2511,17 +2574,12 @@ async function init() {
   syncTimeWinUi();
   initSplitters();
   await fillPorts();
-  await refreshModelList();
+  scannedModels = await invoke("scan_models", { root: null });
 
   await T.event.listen("drag-state", ({ payload }) => { $("dropOverlay").hidden = !payload; });
   await T.event.listen("file-drop", safe(async ({ payload: dropped }) => {
     if (running || saving || pending) { log("运行或归档中禁止切换模型", true); return; }
     await openModelPath(dropped);
-    if (!scannedModels.some(m => m.path === dropped)) {
-      scannedModels.unshift({ label: dropped.split("\\").pop(), name: dropped.split("\\").pop(), path: dropped, has_meta: true, irq: false });
-      await refreshModelList();
-    }
-    $("modelList").value = dropped;
   }));
 
   await T.event.listen("meter_live", ({ payload: m }) => {
@@ -2576,22 +2634,23 @@ async function init() {
   const state = await invoke("ready");
   if (state.preview_model) {
     await openModelPath(state.preview_model);
-    if (!scannedModels.some(m => m.path === state.preview_model)) {
-      scannedModels.unshift({ label: state.preview_model.split("\\").pop(), name: state.preview_model.split("\\").pop(), path: state.preview_model, has_meta: true, irq: true });
-      await refreshModelList();
-    }
-    $("modelList").value = state.preview_model;
   } else {
-    const demoItem = scannedModels.find(m => m.name === "normal_demo" && m.has_meta)
-      || scannedModels.find(m => m.name === "ft_demo" && m.has_meta)
-      || scannedModels.find(m => m.name === "test_demo" && m.has_meta)
-      || scannedModels.find(m => m.name === "pmsm_speedgoat_host_demo" && m.has_meta)
-      || scannedModels.find(m => m.has_meta);
-    if (demoItem) {
-      await openModelPath(demoItem.path);
-      $("modelList").value = demoItem.path;
-    } else {
-      selectModel(emptyModel());
+    let opened = false;
+    const lastModel = localStorage.sgLastModelPath || "";
+    if (lastModel) {
+      opened = await openModelPath(lastModel);
+      if (!opened) localStorage.removeItem("sgLastModelPath");
+    }
+    if (!opened) {
+      const demoItem = scannedModels.find(m => m.name === "normal_demo" && m.has_meta)
+        || scannedModels.find(m => m.name === "ft_demo" && m.has_meta)
+        || scannedModels.find(m => m.name === "test_demo" && m.has_meta)
+        || scannedModels.find(m => m.has_meta);
+      if (demoItem) {
+        await openModelPath(demoItem.path);
+      } else {
+        selectModel(emptyModel());
+      }
     }
   }
   setPhase("Idle");

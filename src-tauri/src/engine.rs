@@ -288,10 +288,16 @@ impl Host {
 
                 let need_dir = save_sg || (save_dyn && self.meter.is_some()) || save_scope;
                 let dir = if need_dir {
-                    let root = q["model_dir"]
+                    let root = q["custom_save_dir"]
                         .as_str()
                         .filter(|s| !s.trim().is_empty())
-                        .map(|m| PathBuf::from(m).join("file_scopes"))
+                        .map(PathBuf::from)
+                        .or_else(|| {
+                            q["model_dir"]
+                                .as_str()
+                                .filter(|s| !s.trim().is_empty())
+                                .map(|m| PathBuf::from(m).join("file_scopes"))
+                        })
                         .unwrap_or_else(|| default.join("file_scopes"));
                     let raw_tag = q["model_name"].as_str().unwrap_or("run");
                     let model_tag: String = raw_tag

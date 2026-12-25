@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Speedgoat 上位机 v0.6.7 · 无边框监控分屏式真机半实物台架工作台
+   Speedgoat 上位机 v0.6.8 · 无边框监控分屏式真机半实物台架工作台
    ========================================================================== */
 :root,[data-theme="dark"]{
   color-scheme:dark;
@@ -108,7 +108,14 @@ button.red{background:var(--red);border-color:var(--red);color:#fff;font-weight:
 .icon-btn:hover:enabled{color:var(--text);background:var(--hover);border-color:var(--edge)}
 
 .pill-sel{height:26px;padding:0 5px;border-radius:6px;font-size:11px}
-.model-sel{max-width:128px}
+.cur-model-pill{
+  height:26px;padding:0 8px;border-radius:6px;background:var(--input);border:1px solid var(--edge);
+  color:var(--text);font:600 11px Consolas,"Microsoft YaHei UI",monospace;
+  display:inline-flex;align-items:center;max-width:175px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  cursor:pointer;transition:border-color .12s,background .12s;
+}
+.cur-model-pill:hover{border-color:var(--accent);background:var(--hover)}
+.cur-model-pill.is-empty{color:var(--low);font-weight:400}
 .pill-btn{height:26px;padding:0 6px;border-radius:6px;font-size:11px;font-weight:500;background:var(--card-hi);display:inline-flex;align-items:center;gap:3px}
 .pill-caret{height:26px;width:16px;padding:0;border-radius:0 6px 6px 0;border-left:0;background:var(--card-hi);color:var(--low);font-size:10px}
 .split-wrap{position:relative;display:inline-flex;align-items:center}
@@ -138,11 +145,18 @@ button.red{background:var(--red);border-color:var(--red);color:#fff;font-weight:
 .chk-pill{display:inline-flex;align-items:center;gap:2px;cursor:pointer;padding:1px 2px;border-radius:4px}
 .chk-pill:hover{background:var(--hover)}
 .chk-pill input{margin:0;width:12px;height:12px;accent-color:var(--accent);cursor:pointer}
+.save-dir-wrap{display:inline-flex;align-items:center;border-left:1px solid var(--edge);margin-left:1px;padding-left:1px}
 .save-dir-btn{
-  border:0;border-left:1px solid var(--edge);border-radius:0 5px 5px 0;height:22px;
-  padding:0 4px;margin-left:1px;background:transparent;font-size:11.5px;
+  border:0;border-radius:4px 0 0 4px;height:22px;padding:0 4px;background:transparent;font-size:11.5px;
 }
 .save-dir-btn:hover:enabled{background:var(--hover)}
+.save-dir-btn.is-custom{background:var(--accent-bg);color:var(--accent-hi)}
+.save-dir-caret{
+  border:0;border-radius:0 4px 4px 0;height:22px;width:13px;padding:0;background:transparent;
+  color:var(--low);font-size:9.5px;line-height:1;
+}
+.save-dir-caret:hover:enabled{background:var(--hover);color:var(--text)}
+.pop-menu.save-dir-menu{right:0;left:auto;top:calc(100% + 5px);min-width:230px;z-index:95}
 
 /* 自定义时间窗 */
 .timewin-wrap{display:inline-flex;align-items:center;gap:2px}
@@ -178,6 +192,14 @@ button.red{background:var(--red);border-color:var(--red);color:#fff;font-weight:
 }
 .var-card{flex:1 1 110px;min-height:105px}
 .recipe-card{flex:0 0 auto}
+.rcp-prog-wrap{padding:6px 10px 6px;border-bottom:1px solid var(--edge-soft);background:var(--card)}
+.rcp-prog-track{
+  width:100%;height:7px;border-radius:99px;background:var(--input);
+  border:1px solid var(--edge-soft);overflow:hidden;
+}
+.rcp-prog-wrap.is-armed .hud-prog-fill{background:linear-gradient(90deg,#d97706,var(--orange))}
+.rcp-prog-wrap.is-done .hud-prog-fill{background:var(--green)}
+.rcp-prog-wrap.is-free .hud-prog-fill{width:35%!important;opacity:.75}
 .rcp-body{padding:4px 8px 3px;display:flex;flex-direction:column;gap:4px}
 .rcp-preset-bar{display:flex;align-items:center;gap:4px;margin-bottom:2px}
 .rcp-preset-sel{flex:1;min-width:0;height:22px;padding:0 5px;font-size:11px;border-radius:5px}
