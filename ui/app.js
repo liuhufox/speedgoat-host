@@ -2423,9 +2423,15 @@ on("menuResetLayout", () => {
 });
 on("menuDaq", async () => { $("settingsMenu").hidden = true; await openDevices(); });
 on("menuHelp", () => { $("settingsMenu").hidden = true; $("helpDialog").showModal(); });
-on("menuAbout", () => {
+on("menuCheckUpd", async () => {
   $("settingsMenu").hidden = true;
-  show("aboutUpdStatus", t("about.updHint"));
+  $("checkUpdDialog").showModal();
+  if (running || saving || pending) { show("aboutUpdStatus", "运行或归档期间暂不检查更新"); return; }
+  show("aboutUpdStatus", lang === "en" ? "Checking GitHub Releases…" : "正在检查 GitHub Releases…");
+  await checkUpdate(false, true);
+});
+on("menuAuthor", () => {
+  $("settingsMenu").hidden = true;
   $("author").showModal();
 });
 on("btnAboutCheckUpd", async () => {
@@ -2506,7 +2512,7 @@ async function checkUpdate(silent, fromAbout = false) {
     updater = next;
     show("version", t("app.title") + " v" + updater.version);
     show("notes", updater.body || "发现新版本，点击下方按钮自动更新并重启。");
-    if (fromAbout) $("author").close();
+    if (fromAbout && $("checkUpdDialog")) $("checkUpdDialog").close();
     if (!running && !pending && !saving) $("update").showModal();
   } catch (e) {
     if (fromAbout) show("aboutUpdStatus", "检查失败 · " + e);

@@ -89,7 +89,8 @@
         <button id="menuDaq" class="menu-item"><span class="menu-chk"></span><span data-i18n="menu.daq">外设与示波器设置…</span></button>
         <hr class="menu-sep">
         <button id="menuHelp" class="menu-item"><span class="menu-chk">?</span><span data-i18n="menu.help">帮助与原理说明…</span></button>
-        <button id="menuAbout" class="menu-item"><span class="menu-chk">ℹ</span><span data-i18n="menu.about">关于与检查更新…</span></button>
+        <button id="menuCheckUpd" class="menu-item"><span class="menu-chk">↻</span><span data-i18n="menu.checkUpd">检查软件更新…</span></button>
+        <button id="menuAuthor" class="menu-item"><span class="menu-chk">ℹ</span><span data-i18n="menu.author">作者…</span></button>
       </div>
     </div>
   </div>
@@ -347,14 +348,30 @@
   </div>
 </dialog>
 
-<!-- 弹窗：关于（含作者信息与在线检查更新） -->
+<!-- 弹窗：检查软件更新（独立，不含作者信息） -->
+<dialog id="checkUpdDialog">
+  <button class="x" aria-label="关闭">×</button>
+  <div class="author-head">
+    <img src="mark.svg" alt="" width="34" height="34">
+    <div>
+      <h2 data-i18n="updCheckDlg.title">检查软件更新</h2>
+      <small data-i18n="updCheckDlg.ver">当前版本：v0.6.10 · GitHub Releases 在线更新</small>
+    </div>
+  </div>
+  <div class="about-upd-bar">
+    <span id="aboutUpdStatus" class="about-upd-status" data-i18n="about.updHint">正在检查 GitHub Releases 最新版本…</span>
+    <button id="btnAboutCheckUpd" class="primary" data-i18n="menu.update">重新检查</button>
+  </div>
+</dialog>
+
+<!-- 弹窗：作者信息（独立，不含检查更新） -->
 <dialog id="author">
   <button class="x" aria-label="关闭">×</button>
   <div class="author-head">
     <img src="mark.svg" alt="" width="36" height="36">
     <div>
       <h2 data-i18n="app.title">Speedgoat 上位机</h2>
-      <small data-i18n="author.sub">v0.6.9 · 无边框监控分屏式半实物台架上位机</small>
+      <small data-i18n="author.sub">v0.6.10 · 无边框监控分屏式半实物台架上位机</small>
     </div>
   </div>
   <dl>
@@ -362,9 +379,8 @@
     <dt data-i18n="author.created">创建日期</dt><dd>2026-12-24</dd>
     <dt data-i18n="author.updated">更新日期</dt><dd>2026-12-25</dd>
   </dl>
-  <div class="about-upd-bar">
-    <span id="aboutUpdStatus" class="about-upd-status" data-i18n="about.updHint">点击右侧按钮检查 GitHub Releases 最新版本</span>
-    <button id="btnAboutCheckUpd" class="primary" data-i18n="menu.update">检查软件更新</button>
+  <div class="actions">
+    <button class="x primary" data-i18n="helpDlg.close">我知道了</button>
   </div>
 </dialog>
 
