@@ -22,7 +22,7 @@ window.SG_I18N = {
     "menu.author": "作者…",
     "menu.update": "重新检查",
     "updCheckDlg.title": "检查软件更新",
-    "updCheckDlg.ver": "当前版本：v0.6.15 · GitHub Releases 在线更新",
+    "updCheckDlg.ver": "当前版本：v0.6.16 · GitHub Releases 在线更新",
     "about.updHint": "正在检查 GitHub Releases 最新版本…",
 
     "opt.selectModel": "未选择模型",
@@ -185,7 +185,7 @@ window.SG_I18N = {
     "drop.title": "释放鼠标加载 Simulink 模型 (.slx)",
     "drop.desc": "自动解析子系统层级树、TestPoint 观测信号、PT 参数与 init.m 编译配置",
 
-    "author.sub": "v0.6.15 · 无边框监控分屏式半实物台架上位机",
+    "author.sub": "v0.6.16 · 无边框监控分屏式半实物台架上位机",
     "author.author": "作者",
     "author.created": "创建日期",
     "author.updated": "更新日期",
@@ -223,7 +223,7 @@ window.SG_I18N = {
     "actDlg.cancel": "取消",
     "actDlg.ok": "确认",
 
-    "log.upToDate": "当前已是最新版本 (v0.6.15)",
+    "log.upToDate": "当前已是最新版本 (v0.6.16)",
     "log.langSwitched": "界面语言已切换为：简体中文",
     "log.layoutReset": "已恢复默认监控分屏配置",
     "helpDlg.title": "帮助与原理说明",
@@ -263,7 +263,7 @@ window.SG_I18N = {
     "menu.author": "Author…",
     "menu.update": "Check Again",
     "updCheckDlg.title": "Check for Updates",
-    "updCheckDlg.ver": "Current Version: v0.6.15 · GitHub Releases",
+    "updCheckDlg.ver": "Current Version: v0.6.16 · GitHub Releases",
     "about.updHint": "Checking GitHub Releases for new versions…",
 
     "opt.selectModel": "No Model",
@@ -426,7 +426,7 @@ window.SG_I18N = {
     "drop.title": "Drop Simulink Model (.slx)",
     "drop.desc": "Auto-parses subsystems, TestPoint signals, PT parameters & init.m",
 
-    "author.sub": "v0.6.15 · Frameless CCTV Multi-View Real-Time HIL Host",
+    "author.sub": "v0.6.16 · Frameless CCTV Multi-View Real-Time HIL Host",
     "author.author": "Author",
     "author.created": "Created",
     "author.updated": "Updated",
@@ -464,7 +464,7 @@ window.SG_I18N = {
     "actDlg.cancel": "Cancel",
     "actDlg.ok": "Confirm",
 
-    "log.upToDate": "Already up to date (v0.6.15)",
+    "log.upToDate": "Already up to date (v0.6.16)",
     "log.langSwitched": "Language switched to English",
     "log.layoutReset": "Restored default multi-view layout",
     "helpDlg.title": "Help & Architecture",

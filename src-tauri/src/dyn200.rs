@@ -175,19 +175,19 @@ impl Read for Win32ComPort {
             self.ov.Offset = 0;
             self.ov.OffsetHigh = 0;
             let mut rc = 0u32;
-            let ok = ReadFile(self.handle, buf.as_mut_ptr(), want, &mut rc, &mut self.ov);
+            let ok = ReadFile(self.handle, buf.as_mut_ptr(), want, ptr::null_mut(), &mut self.ov);
             if ok == 0 {
                 let err = io::Error::last_os_error();
                 if err.raw_os_error() != Some(ERROR_IO_PENDING) {
                     return Err(err);
                 }
-                if GetOverlappedResult(self.handle, &self.ov, &mut rc, 1) == 0 {
-                    let err2 = io::Error::last_os_error();
-                    if err2.raw_os_error() == Some(ERROR_OPERATION_ABORTED) {
-                        return Err(io::Error::new(io::ErrorKind::TimedOut, "aborted"));
-                    }
-                    return Err(err2);
+            }
+            if GetOverlappedResult(self.handle, &self.ov, &mut rc, 1) == 0 {
+                let err2 = io::Error::last_os_error();
+                if err2.raw_os_error() == Some(ERROR_OPERATION_ABORTED) {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, "aborted"));
                 }
+                return Err(err2);
             }
             if rc == 0 {
                 Err(io::Error::new(io::ErrorKind::TimedOut, "timeout"))
