@@ -130,7 +130,7 @@ let connected = false, loaded = false, running = false, saving = false, pending 
 let locked = true, armedStop = false, stopBusy = false;
 let runGainLocked = true; // 运行中控制器增益默认上锁，防误触
 let targetAppName = "", targetStopTime = null;
-let path = "", port = "", rtmConnected = false;
+let path = "", port = "", dynLive = false, rtmConnected = false;
 let model = emptyModel(), scannedModels = [], loadSeq = 0;
 let view = null, key = "", params = {}, initial = {}, syncedIds = new Set();
 
@@ -2235,11 +2235,12 @@ on("start", () => work(async () => {
     const vals = readRecipeCardValues();
     await applyRecipeValues(vals, true);
   }
-  if (saveDyn && !port) throw Error("已勾选保存 DYN-200 数据，请先在左上角连接 DYN-200 扭矩传感器（或取消勾选 DYN-200）");
   if (saveScope && !rtmConnected) throw Error("已勾选保存示波器数据，请先在左上角连接 RTM2054 示波器（或取消勾选示波器）");
   const speedPath = autoSpeedPath(model);
   const rcpSummary = formatRecipeSummary();
-  const saveSummary = [saveSg ? "Speedgoat 10kHz" : null, saveDyn && port ? "DYN-200 扭矩传感器" : null, saveScope ? "RTM2054 示波器" : null].filter(Boolean).join(" + ") || "仅屏幕查看（不保存文件）";
+  const effSaveDyn = saveDyn && !!port;
+  const dynSaveText = effSaveDyn ? (dynLive ? "DYN-200 扭矩传感器" : "DYN-200（无数据时自动跳过）") : null;
+  const saveSummary = [saveSg ? "Speedgoat 10kHz" : null, dynSaveText, saveScope ? "RTM2054 示波器" : null].filter(Boolean).join(" + ") || "仅屏幕查看（不保存文件）";
   if (!await confirmAction("启动实验", `模型：${model.name}${rcpSummary ? `\n实验工况：${rcpSummary}` : ""}\n停机安全门限：≤ 100 rpm（自动绑定 ${speedPath ? speedPath.split("/").pop() : "n_meas"}）\n保存数据：${saveSummary}\n保存目录：${effectiveSaveRoot()}${saveScope ? "\n\n示波器测零期间请确保电机静止。" : ""}`, "启动实验")) return;
   if (startSeq !== loadSeq || !loaded) { log("模型状态已变化，本次启动已取消", true); return; }
 
@@ -2258,7 +2259,7 @@ on("start", () => work(async () => {
   const dir = await request("start", {
     model_dir: modelDirOf(path), model_name: model.name,
     custom_save_dir: customSaveDir || null,
-    save_sg: saveSg, save_dyn: saveDyn, save_scope: saveScope,
+    save_sg: saveSg, save_dyn: effSaveDyn, save_scope: saveScope,
     scope_addr: scopeAddr, scope_channels: scopeChannels, gain: gains,
     speed: speedPath, tail: "", signals: rpcSignals,
     stop_time: Number.isFinite(stopTimeEst) && stopTimeEst > 0 ? stopTimeEst : null
@@ -2327,6 +2328,7 @@ function currentMeterCfg() {
 async function connectDynPort(nextPort, silent = false) {
   await request("meter", { port: nextPort, cfg: currentMeterCfg() });
   port = nextPort;
+  if (!port) dynLive = false;
   if ($("inlinePort") && port) $("inlinePort").value = port;
   if ($("port")) $("port").value = port;
   sync();
@@ -2605,8 +2607,10 @@ async function init() {
     await openModelPath(dropped);
   }));
 
+  await T.event.listen("info", ({ payload }) => log(String(payload), false));
   await T.event.listen("meter_lost", async () => {
     port = "";
+    dynLive = false;
     show("hudTorque", "—");
     show("hudPower", "—");
     if ($("dynDlgLed")) $("dynDlgLed").className = "led";
@@ -2617,6 +2621,7 @@ async function init() {
 
   await T.event.listen("meter_live", ({ payload: m }) => {
     if (!m?.valid) return;
+    dynLive = true;
     if (!running) {
       show("hudTorque", Number.isFinite(m.torque) ? m.torque.toFixed(2) : "—");
       show("hudPower", Number.isFinite(m.power) ? m.power.toFixed(1) : "—");

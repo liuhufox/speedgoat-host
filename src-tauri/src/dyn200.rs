@@ -111,7 +111,7 @@ const GENERIC_WRITE: u32 = 0x4000_0000;
 const OPEN_EXISTING: u32 = 3;
 const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
 const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
-const EV_ERR: u32 = 0x0004;
+const EV_ERR: u32 = 0x0080;
 const PURGE_TXABORT: u32 = 0x0001;
 const PURGE_RXABORT: u32 = 0x0002;
 const PURGE_TXCLEAR: u32 = 0x0004;
@@ -276,7 +276,7 @@ impl Config {
             let timeouts = COMMTIMEOUTS {
                 ReadIntervalTimeout: 0,
                 ReadTotalTimeoutMultiplier: 0,
-                ReadTotalTimeoutConstant: 25,
+                ReadTotalTimeoutConstant: 50,
                 WriteTotalTimeoutMultiplier: 0,
                 WriteTotalTimeoutConstant: 0,
             };

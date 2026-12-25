@@ -170,7 +170,7 @@ while true
                     if isfield(q, 'stop_time') && isnumeric(q.stop_time) && isscalar(q.stop_time) && isfinite(q.stop_time) && q.stop_time > 0
                         tg.StopTime = max(double(q.stop_time) + 2.0, 5.0);
                     end
-                    for sid = managed, start(getscope(tg, sid)); end
+                    if ~isempty(managed), start(getscope(tg, managed)); end
                     start(tg);
                     started = tic; active = true; r.status = 'running'; r.stop_time = stopTimeNow();
                 case 'stop_run'
@@ -189,9 +189,22 @@ while true
                     active = false;
                 case 'export_run'
                     assertIdle(); assertReady();
-                    for sid = managed
-                        sc = getscope(tg, sid);
-                        if strcmpi(sc.Status, 'Acquiring'), stop(sc); end
+                    allSc = getscope(tg);
+                    for k = 1:numel(allSc)
+                        if ~strcmpi(char(allSc(k).Type), 'File'), continue; end
+                        if ~startsWith(upper(char(allSc(k).FileName)), 'SGH'), continue; end
+                        try
+                            stSc = strtrim(char(allSc(k).Status));
+                            if any(strcmpi(stSc, {'Interrupted', 'Finished', 'Stopped'})), continue; end
+                            stop(allSc(k));
+                            tWait = tic;
+                            while toc(tWait) < 2.0
+                                stSc = strtrim(char(allSc(k).Status));
+                                if any(strcmpi(stSc, {'Interrupted', 'Finished', 'Stopped'})), break; end
+                                pause(0.05);
+                            end
+                        catch
+                        end
                     end
                     r.files = sg_scope_export(tg, model, q.dir);
                 case 'shutdown'

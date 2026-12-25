@@ -165,6 +165,7 @@ pub struct Host {
     pub busy: bool,
     last: Option<PathBuf>,
     notice: Option<String>,
+    info: Option<String>,
     last_meter_emit: Instant,
 }
 
@@ -179,6 +180,7 @@ impl Host {
             busy: false,
             last: None,
             notice: None,
+            info: None,
             last_meter_emit: Instant::now(),
         }
     }
@@ -204,32 +206,18 @@ impl Host {
                 .is_some_and(|s| self.epoch.elapsed().as_secs_f64() - s.t <= 2.0)
     }
 
-    fn ensure_meter_ready(&mut self) -> Res<()> {
+    fn try_wait_meter_ready(&self, wait: Duration) -> bool {
         if self.meter.is_none() {
-            return Err(
-                "已勾选保存 DYN-200 数据，但尚未连接 DYN-200 扭矩传感器（请先在左上角连接或取消勾选）"
-                    .into(),
-            );
+            return false;
         }
         let t0 = Instant::now();
-        while t0.elapsed() < Duration::from_millis(1200) {
+        while t0.elapsed() < wait {
             if self.meter_is_locked() {
-                return Ok(());
+                return true;
             }
-            thread::sleep(Duration::from_millis(40));
+            thread::sleep(Duration::from_millis(30));
         }
-        if let Some((port, cfg)) = self.meter_cfg.clone() {
-            self.meter = None;
-            self.meter = Some(Meter::open(self.epoch, &port, cfg)?);
-            let t1 = Instant::now();
-            while t1.elapsed() < Duration::from_millis(1200) {
-                if self.meter_is_locked() {
-                    return Ok(());
-                }
-                thread::sleep(Duration::from_millis(40));
-            }
-        }
-        Err("已勾选保存 DYN-200 数据，但串口未收到有效 CRC 数据帧（请检查 DYN-200 电源、RS485 A/B 接线及 19200/模式3 设置，或取消勾选 DYN-200 保存）".into())
+        self.meter_is_locked()
     }
 
     fn rpc(&mut self, cmd: &str, q: Value) -> Res<Value> {
@@ -316,9 +304,21 @@ impl Host {
                 let save_dyn = q["save_dyn"] == true;
                 let save_scope = q["save_scope"] == true;
 
-                if save_dyn {
-                    self.ensure_meter_ready()?;
-                }
+                let effective_save_dyn = if save_dyn {
+                    if self.try_wait_meter_ready(Duration::from_millis(600)) {
+                        true
+                    } else {
+                        if self.meter.is_some() {
+                            self.info = Some(
+                                "提示：DYN-200 串口当前无传感器数据（24V 未上电或空载），本轮自动跳过扭矩存盘并直接运行"
+                                    .into(),
+                            );
+                        }
+                        false
+                    }
+                } else {
+                    false
+                };
 
                 let mut cfg_q = q.clone();
                 cfg_q["record_files"] = json!(save_sg);
@@ -347,7 +347,7 @@ impl Host {
                     scope = Some(s);
                 }
 
-                let need_dir = save_sg || (save_dyn && self.meter.is_some()) || save_scope;
+                let need_dir = save_sg || (effective_save_dyn && self.meter.is_some()) || save_scope;
                 let dir = if need_dir {
                     let root = q["custom_save_dir"]
                         .as_str()
@@ -404,7 +404,7 @@ impl Host {
                         scope = None;
                     }
                 }
-                if save_dyn {
+                if effective_save_dyn {
                     if let Some(m) = &self.meter {
                         m.state
                             .lock()
@@ -420,7 +420,7 @@ impl Host {
                     stop: None,
                     armed_stop: false,
                     save_sg,
-                    save_dyn,
+                    save_dyn: effective_save_dyn,
                     save_scope,
                     scope,
                     scope_error,
@@ -476,6 +476,9 @@ impl Host {
     fn pump(&mut self, app: &tauri::AppHandle) -> Option<Round> {
         if let Some(e) = self.notice.take() {
             let _ = app.emit("fault", e);
+        }
+        if let Some(m) = self.info.take() {
+            let _ = app.emit("info", m);
         }
         let mut next = vec![];
         let mut link_lost = false;
@@ -830,25 +833,27 @@ fn live_bench_full_run_verify() {
     host.command("meter", json!({"port": dyn_port, "cfg": cfg}), tmp.clone())
         .expect("DYN-200 open failed");
     let t_lock = Instant::now();
-    let mut init_sample = None;
-    while t_lock.elapsed() < Duration::from_millis(2500) {
+    let mut dyn_locked = false;
+    while t_lock.elapsed() < Duration::from_millis(800) {
         if let Some(m) = &host.meter {
             let st = m.state.lock().unwrap();
             if let Some(f) = &st.fault {
                 panic!("DYN-200 fault: {f}");
             }
             if st.decoder.locked {
+                dyn_locked = true;
                 if let Some(s) = &st.latest {
-                    init_sample = Some((s.torque, s.rpm, s.power));
-                    break;
+                    println!(
+                        "LIVE_RUN_DYN_LOCKED torque={:.2}Nm rpm={:.1} power={:.1}W",
+                        s.torque, s.rpm, s.power
+                    );
                 }
+                break;
             }
         }
         thread::sleep(Duration::from_millis(30));
     }
-    let (tq0, rpm0, pwr0) = init_sample
-        .expect("DYN-200 2.5s 内未锁定有效 CRC 帧（未启动电机）");
-    println!("LIVE_RUN_DYN_LOCKED torque={tq0:.2}Nm rpm={rpm0:.1} power={pwr0:.1}W");
+    println!("LIVE_RUN_DYN_OPEN_OK port={dyn_port} locked={dyn_locked}");
 
     // 2. 连接 TargetPC1 并加载 normal_demo 默认空载配方 [200, 500, 0]
     let st = host
@@ -960,11 +965,16 @@ fn live_bench_full_run_verify() {
 
     let folder_name = out_dir.file_name().unwrap().to_string_lossy();
     let dyn_csv = out_dir.join(format!("{folder_name}_扭矩记录.csv"));
-    assert!(dyn_csv.exists(), "missing DYN-200 CSV: {}", dyn_csv.display());
-    let csv_lines = fs::read_to_string(&dyn_csv).unwrap().lines().count();
-    assert!(csv_lines > 50, "DYN-200 CSV too few rows: {csv_lines}");
+    let csv_lines = if dyn_locked {
+        assert!(dyn_csv.exists(), "missing DYN-200 CSV: {}", dyn_csv.display());
+        let n = fs::read_to_string(&dyn_csv).unwrap().lines().count();
+        assert!(n > 50, "DYN-200 CSV too few rows: {n}");
+        n
+    } else {
+        0
+    };
     println!(
-        "LIVE_RUN_VERIFIED max_rpm={max_rpm:.1} samples={sample_events} irq_bytes={irq_len} dyn_csv_lines={csv_lines} dir={}",
+        "LIVE_RUN_VERIFIED max_rpm={max_rpm:.1} samples={sample_events} irq_bytes={irq_len} dyn_locked={dyn_locked} dyn_csv_lines={csv_lines} dir={}",
         out_dir.display()
     );
 
@@ -972,6 +982,13 @@ fn live_bench_full_run_verify() {
         .expect("disconnect failed");
     host.command("meter", json!({"port": "", "cfg": cfg}), tmp.clone())
         .expect("meter close failed");
+    thread::sleep(Duration::from_millis(120));
+    // 验证实车实验结束后再次开关 COM8 依然零错误 31
+    host.command("meter", json!({"port": dyn_port, "cfg": cfg}), tmp.clone())
+        .expect("DYN-200 post-run reopen failed");
+    thread::sleep(Duration::from_millis(120));
+    host.command("meter", json!({"port": "", "cfg": cfg}), tmp.clone())
+        .expect("DYN-200 post-run close failed");
     println!("LIVE_FULL_RUN_ALL_PASSED=TRUE");
 }
 

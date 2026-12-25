@@ -4,6 +4,7 @@ existing = getscope(tg);
 for k = 1:numel(existing)
     try
         if strcmpi(char(existing(k).Type), 'File') && startsWith(upper(char(existing(k).FileName)), 'SGH')
+            try stop(existing(k)); catch, end
             remscope(tg, existing(k).ScopeId);
         end
     catch
@@ -40,12 +41,17 @@ try
         assert(all(indices >= 0), 'Invalid signal');
         sc = addscope(tg, 'file', ids(i));
         managed(end+1) = ids(i);
+        sc.DynamicFileName = 'off';
+        sc.MaxWriteFileSize = 4294963200;
+        sc.WriteMode = 'Lazy';
         sc.FileName = sprintf('SGH%02d.DAT', i);
-        sc.NumSamples = 10000;
-        sc.AutoRestart = 'on';
-        sc.Decimation = 1;
-        sc.TriggerMode = 'FreeRun';
         addsignal(sc, indices);
+        sc.NumSamples = 65536;
+        sc.Decimation = 1;
+        sc.NumPrePostSamples = 0;
+        sc.TriggerMode = 'FreeRun';
+        sc.WriteSize = 4096;
+        sc.AutoRestart = 'on';
     end
 catch err
     for id = managed, remscope(tg, id); end
