@@ -11,7 +11,7 @@ function log(text, err = false) {
   if ($("log")) { $("log").title = text; $("log").classList.toggle("err", err); }
   const ts = new Date().toLocaleTimeString("zh-CN", { hour12: false });
   sysLogs.unshift({ ts, text, err });
-  if (sysLogs.length > 200) sysLogs.pop();
+  if (sysLogs.length > 250) sysLogs.pop();
   renderSysLog();
 }
 function renderSysLog() {
@@ -48,9 +48,10 @@ function options(id, list, value) {
   el.value = value;
   if (el.selectedIndex < 0 && el.options.length) el.selectedIndex = 0;
 }
-function confirmAction(title, text) {
+function confirmAction(title, text, okLabel = null) {
   show("title", title);
   show("description", text);
+  $("ok").textContent = okLabel || t("actDlg.ok");
   const dlg = $("action");
   dlg.returnValue = "no";
   dlg.showModal();
@@ -76,14 +77,11 @@ document.addEventListener("click", ev => {
   if (!ev.target.closest(".settings-wrap")) {
     $("settingsMenu").hidden = true;
   }
-  if (!ev.target.closest("#cardCtxMenu") && !ev.target.closest(".w-act-more")) {
-    $("cardCtxMenu").hidden = true;
-  }
 });
 
-// ========== 国际化（默认简体中文，Settings → Language 一键切换） ==========
+// ========== 国际化 ==========
 let lang = localStorage.sgLang === "en" ? "en" : "zh";
-let currentPhase = "Preview";
+let currentPhase = "Idle";
 function t(key, vars = {}) {
   const dict = (window.SG_I18N && window.SG_I18N[lang]) || (window.SG_I18N && window.SG_I18N.zh) || {};
   let s = dict[key] ?? (window.SG_I18N?.zh?.[key]) ?? key;
@@ -95,79 +93,275 @@ function setPhase(phaseKey) {
   show("phase", t("phase." + phaseKey));
 }
 
-// ========== 双主题（Modern Dark / Clean Light） ==========
+// ========== 双主题 & 刷新率 ==========
 let theme = localStorage.sgTheme || "dark";
+let fpsMode = localStorage.sgFpsMode === "60hz" ? "60hz" : "vsync";
+
 function applyTheme(next) {
   theme = localStorage.sgTheme = next;
   document.documentElement.setAttribute("data-theme", theme);
   show("chkThemeDark", theme === "dark" ? "✓" : "");
   show("chkThemeLight", theme === "light" ? "✓" : "");
-  if (cardWidgets.size) renderDashboard(true);
+  if (paneWidgets.size) renderDashboard(true);
+}
+function applyFpsMode(next, announce = false) {
+  fpsMode = localStorage.sgFpsMode = next === "60hz" ? "60hz" : "vsync";
+  show("chkFpsVsync", fpsMode === "vsync" ? "✓" : "");
+  show("chkFps60", fpsMode === "60hz" ? "✓" : "");
+  show("sbFps", lang === "en"
+    ? (fpsMode === "60hz" ? "FPS: 60 Hz" : "FPS: Display")
+    : (fpsMode === "60hz" ? "刷新率: 固定 60 Hz" : "刷新率: 跟随屏幕"));
+  if (announce) log(lang === "en"
+    ? `Waveform refresh rate: ${fpsMode === "60hz" ? "Fixed 60 Hz" : "Follow Display"}`
+    : `波形刷新率已设为：${fpsMode === "60hz" ? "固定 60 Hz" : "默认跟随屏幕"}`);
 }
 
-// ========== 状态变量 ==========
-const demo = {
-  name: "Dual-3Phase PMSM (Built-in Sim)",
-  irq: false,
-  init: [
-    ["EXP_SPEED_RPM", "[0 500 1000]"],
-    ["Ts_i", "1e-4 (10 kHz)"], ["Ts_spd", "1e-3 (1 kHz)"],
-    ["Rs", "0.23"], ["Ld", "1.89e-3"], ["Lq", "2.00e-3"], ["psif", "0.0264"], ["p", "5"]
-  ],
-  params: [
-    { id: 1, block: "PMSM Control/SPEED_LOOP/pi_speed", name: "P", kind: "scalar", rows: 1, cols: 1, symbol: "pi_P", default_val: [1.8] },
-    { id: 2, block: "PMSM Control/SPEED_LOOP/pi_speed", name: "I", kind: "scalar", rows: 1, cols: 1, symbol: "pi_I", default_val: [5.0] }
-  ],
-  signals: [
-    { id: 1, block: "PMSM Control/FAST_TELEMETRY/n_meas", name: "n_meas", rows: 1, cols: 1 },
-    { id: 2, block: "PMSM Control/SPEED_LOOP/n_ref", name: "n_ref", rows: 1, cols: 1 },
-    { id: 3, block: "PMSM Control/FAST_TELEMETRY/ia", name: "ia", rows: 1, cols: 1 },
-    { id: 4, block: "PMSM Control/FAST_TELEMETRY/ib", name: "ib", rows: 1, cols: 1 },
-    { id: 5, block: "PMSM Control/FAST_TELEMETRY/ic", name: "ic", rows: 1, cols: 1 }
-  ]
-};
+// ========== 核心运行状态（纯真机，无虚拟机） ==========
+function emptyModel(name = "") {
+  return {
+    name: name || (lang === "en" ? "No model selected" : "未选择模型"),
+    signals: [], params: [], irq: false, has_mldatx: false, needs_rebuild: false,
+    init: [], host_lists: { gains: [], recipe: [], build: [], obs: [] }
+  };
+}
 
-let mock = true, connected = false, loaded = false, running = false, saving = false, pending = false;
+let connected = false, loaded = false, running = false, saving = false, pending = false;
 let locked = true, armedStop = false, stopBusy = false;
-let path = "", port = "", scope = false, folder = localStorage.folder || "";
-let model = demo, scannedModels = [], loadSeq = 0;
+let runGainLocked = true; // 运行中控制器增益默认上锁，防误触
+let targetAppName = "";
+let path = "", port = "", folder = localStorage.folder || "";
+let model = emptyModel(), scannedModels = [], loadSeq = 0;
 let view = null, key = "", params = {}, initial = {}, syncedIds = new Set();
-let expTab = "tree", tableTab = "pinned", selectedPrefix = "", expandedNodes = new Set(["PMSM Control", "HOST_TEST_BENCH"]);
+
+// 3 路独立停机存盘勾
+let saveSg = localStorage.sgSaveSg !== "0";
+let saveDyn = localStorage.sgSaveDyn !== "0";
+let saveScope = localStorage.sgSaveScope === "1";
+
+// 监控分屏与时间窗
+let layoutMode = ["1x1", "2x2", "1p5", "3x3"].includes(localStorage.sgLayout) ? localStorage.sgLayout : "2x2";
+let maximizedPaneId = null;
+let timeWinMode = localStorage.sgTimeWinMode === "full" ? "full" : "roll";
+let timeWinSec = Math.max(0.5, Math.min(3600, Number(localStorage.sgTimeWinSec) || 5));
+
+// 左侧浏览器与底部抽屉状态
+let expTab = "tree", tableTab = "gains", selectedPrefix = "";
+let controlOnlyFilter = true;
+let expandedNodes = new Set(["CONTROL", "CONTROL/CURRENT_LOOP", "CONTROL/SPEED_LOOP", "PMSM Control"]);
+
+// 示波器配置
 let scopeAddr = localStorage.scopeAddr || "192.168.8.2:5025";
 let scopeChannels = safeJsonParse(localStorage.scopeChannels, [2, 3, 4]);
 if (!Array.isArray(scopeChannels) || !scopeChannels.length) scopeChannels = [2, 3, 4];
 let scopeGains = safeJsonParse(localStorage.scopeGains, { 1: 100, 2: 100, 3: 100, 4: 100 });
-let last = "", samples = [], data = [], preview = [], replaying = false;
+
+// 数据与游标
+let last = "", samples = [], data = [], replaying = false;
 let runSignalPaths = null;
 let measuring = false, cursors = [];
+let manualZoomed = false;
 
-// 卡片系统状态
+// 监控画布状态
 const sdiColors = ["#3b82f6", "#f59e0b", "#10b981", "#8b5cf6", "#06b6d4", "#ef4444", "#ec4899"];
-const syncGroup = uPlot.sync("sg-card-sync");
-let cards = [];
-let cardWidgets = new Map(); // cardId -> { type, uplot, defs, el, ... }
+const syncGroup = uPlot.sync("sg-cctv-sync");
+let panes = [];
+let paneWidgets = new Map(); // paneId -> { kind, uplots: [{u, defs, box}], ... }
 let allSeriesMeta = [];
-let ctxCardId = null, editingCardId = null, editorTraces = [];
 
-// ========== 信号源解析器（内置通道 + 任意 .slx BIO 信号） ==========
+// ========== 信号智能匹配（兼容新版 demo 与老版 FT/RESO） ==========
 const BUILTIN_SIGNALS = [
-  { key: "builtin:rpm",    zh: "实测转速 n_meas (rpm)", en: "Measured Speed n_meas (rpm)", unit: "rpm",  get: p => p?.rpm },
-  { key: "builtin:target", zh: "给定转速 n_ref (rpm)",  en: "Target Speed n_ref (rpm)",    unit: "rpm",  get: p => mock ? p?.target : null },
-  { key: "builtin:shaft",  zh: "转矩仪轴转速 (rpm)",    en: "Shaft Speed (rpm)",           unit: "rpm",  get: p => p?.meter_valid ? p.shaft : null },
-  { key: "builtin:torque", zh: "轴端扭矩 (N·m)",        en: "Shaft Torque (N·m)",          unit: "N·m",  get: p => p?.meter_valid ? p.torque : null },
-  { key: "builtin:power",  zh: "机械功率 (W)",          en: "Mech Power (W)",              unit: "W",    get: p => p?.meter_valid ? p.power : null },
-  { key: "builtin:ia",     zh: "A 相电流 ia (A)",       en: "Phase A Current ia (A)",      unit: "A",    get: p => mock ? p?.phase?.[0] : null },
-  { key: "builtin:ib",     zh: "B 相电流 ib (A)",       en: "Phase B Current ib (A)",      unit: "A",    get: p => mock ? p?.phase?.[1] : null },
-  { key: "builtin:ic",     zh: "C 相电流 ic (A)",       en: "Phase C Current ic (A)",      unit: "A",    get: p => mock ? p?.phase?.[2] : null },
-  { key: "builtin:time",   zh: "运行时间 (s)",          en: "Elapsed Time (s)",            unit: "s",    get: p => p?.t }
+  { key: "builtin:rpm",    zh: "实测转速 n_meas (rpm)", en: "Measured Speed n_meas (rpm)", unit: "rpm", get: p => p?.rpm },
+  { key: "builtin:shaft",  zh: "转矩仪轴转速 (rpm)",    en: "Shaft Speed (rpm)",           unit: "rpm", get: p => p?.meter_valid ? p.shaft : null },
+  { key: "builtin:torque", zh: "轴端扭矩 (N·m)",        en: "Shaft Torque (N·m)",          unit: "N·m", get: p => p?.meter_valid ? p.torque : null },
+  { key: "builtin:power",  zh: "机械功率 (W)",          en: "Mech Power (W)",              unit: "W",   get: p => p?.meter_valid ? p.power : null },
+  { key: "builtin:time",   zh: "运行时间 (s)",          en: "Elapsed Time (s)",            unit: "s",   get: p => p?.t }
 ];
+
+function findBioSignal(names) {
+  const sigs = model?.signals || [];
+  const lowerNames = names.map(n => n.toLowerCase());
+  // 1. 优先匹配 1 kHz 双缓冲遥测解包（无撕裂、最稳）
+  for (const want of lowerNames) {
+    const hit = sigs.find(s => {
+      const leaf = (s.name || s.block.split("/").pop() || "").toLowerCase();
+      return leaf === want && (s.block.includes("TELEMETRY_UNPACK/") || s.block.includes("FAST_TELEMETRY/"));
+    });
+    if (hit) return "bio:" + hit.block;
+  }
+  // 2. 匹配 CONTROL/* 中的 TestPoint 或显式信号名
+  for (const want of lowerNames) {
+    const hit = sigs.find(s => {
+      const sn = (s.name || "").toLowerCase();
+      const leaf = (s.block.split("/").pop() || "").toLowerCase();
+      return (sn === want || leaf === want) && s.block.startsWith("CONTROL/");
+    });
+    if (hit) return "bio:" + hit.block;
+  }
+  // 3. 全局兜底匹配
+  for (const want of lowerNames) {
+    const hit = sigs.find(s => {
+      const sn = (s.name || "").toLowerCase();
+      const leaf = (s.block.split("/").pop() || "").toLowerCase();
+      return sn === want || leaf === want;
+    });
+    if (hit) return "bio:" + hit.block;
+  }
+  return null;
+}
+
+function bioDisplayName(s) {
+  if (s.name && s.name.trim()) return s.name.trim();
+  return s.block.split("/").pop() || s.block;
+}
+
+function sortedCustomSignals() {
+  const obsList = (model?.host_lists?.obs || []).map(x => x.toLowerCase());
+  const sigs = (model?.signals || []).filter(s => s.rows * s.cols === 1);
+  const scored = sigs.map(s => {
+    const nm = bioDisplayName(s).toLowerCase();
+    let rank = 3;
+    if (obsList.includes(nm)) rank = 0;
+    else if (s.test_point) rank = 1;
+    else if (s.block.startsWith("CONTROL/")) rank = 2;
+    return { s, rank, nm };
+  });
+  scored.sort((a, b) => a.rank - b.rank || a.nm.localeCompare(b.nm));
+  const seen = new Set();
+  const out = [];
+  for (const { s, rank } of scored) {
+    const k = "bio:" + s.block;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    const prefix = rank === 0 ? "★ " : rank === 1 ? "⦿ " : s.block.startsWith("CONTROL/") ? "· " : "[HW] ";
+    out.push({ key: k, label: `${prefix}${bioDisplayName(s)} (${s.block})`, short: bioDisplayName(s), rank });
+  }
+  for (const b of BUILTIN_SIGNALS) {
+    out.push({ key: b.key, label: lang === "en" ? b.en : b.zh, short: lang === "en" ? b.en : b.zh, rank: 4 });
+  }
+  return out;
+}
+
+function resolvePresetTraces(pane) {
+  const mk = (sigKey, label, color, dash = null) => sigKey ? { signal: sigKey, label, color, dash } : null;
+  switch (pane.preset) {
+    case "speed": {
+      const nRef = findBioSignal(["n_ref", "clamp_speed_ref", "exp_speed_target_rpm"]);
+      const out = [
+        mk(nRef, "n_ref", "#f59e0b", [5, 4]),
+        mk("builtin:rpm", "n_meas", "#3b82f6"),
+        ...(port ? [mk("builtin:shaft", "n_shaft", "#10b981", [2, 3])] : [])
+      ].filter(Boolean);
+      return { groups: [{ title: "", traces: out }] };
+    }
+    case "iq": {
+      const out = [
+        mk(findBioSignal(["iq_ref"]), "iq_ref", "#f59e0b", [5, 4]),
+        mk(findBioSignal(["iq_meas", "iq"]), "iq", "#10b981")
+      ].filter(Boolean);
+      return { groups: [{ title: "", traces: out.length ? out : [mk("builtin:rpm", "n_meas", "#3b82f6")] }] };
+    }
+    case "id": {
+      const out = [
+        mk(findBioSignal(["id_ref"]), "id_ref", "#f59e0b", [5, 4]),
+        mk(findBioSignal(["id_meas", "id"]), "id", "#06b6d4")
+      ].filter(Boolean);
+      return { groups: [{ title: "", traces: out.length ? out : [mk("builtin:rpm", "n_meas", "#3b82f6")] }] };
+    }
+    case "phase": {
+      const abc = [
+        mk(findBioSignal(["ia"]), "ia", "#3b82f6"),
+        mk(findBioSignal(["ib"]), "ib", "#f59e0b"),
+        mk(findBioSignal(["ic"]), "ic", "#10b981")
+      ].filter(Boolean);
+      const uvw = [
+        mk(findBioSignal(["iu"]), "iu", "#8b5cf6"),
+        mk(findBioSignal(["iv"]), "iv", "#06b6d4"),
+        mk(findBioSignal(["iw"]), "iw", "#ef4444")
+      ].filter(Boolean);
+      if (pane.split && abc.length && uvw.length) {
+        return { groups: [{ title: "ABC", traces: abc }, { title: "UVW", traces: uvw }] };
+      }
+      return { groups: [{ title: "", traces: [...abc, ...uvw] }] };
+    }
+    case "duty": {
+      const abc = [
+        mk(findBioSignal(["duty_a"]), "duty_a", "#3b82f6"),
+        mk(findBioSignal(["duty_b"]), "duty_b", "#f59e0b"),
+        mk(findBioSignal(["duty_c"]), "duty_c", "#10b981")
+      ].filter(Boolean);
+      const uvw = [
+        mk(findBioSignal(["duty_u"]), "duty_u", "#8b5cf6"),
+        mk(findBioSignal(["duty_v"]), "duty_v", "#06b6d4"),
+        mk(findBioSignal(["duty_w"]), "duty_w", "#ef4444")
+      ].filter(Boolean);
+      if (pane.split && abc.length && uvw.length) {
+        return { groups: [{ title: "ABC", traces: abc }, { title: "UVW", traces: uvw }] };
+      }
+      return { groups: [{ title: "", traces: [...abc, ...uvw] }] };
+    }
+    case "torque": {
+      return {
+        groups: [{
+          title: "",
+          traces: [
+            mk("builtin:torque", "Torque (N·m)", "#f59e0b"),
+            mk("builtin:power", "Power (W)", "#06b6d4")
+          ]
+        }]
+      };
+    }
+    case "custom": {
+      const list = (pane.customSignals || []).map((sigKey, i) => ({
+        signal: sigKey,
+        label: signalLabel(sigKey),
+        color: sdiColors[i % sdiColors.length],
+        removable: true
+      }));
+      return { groups: [{ title: "", traces: list }] };
+    }
+    default:
+      return { groups: [] };
+  }
+}
+
+function defaultPanesForModel() {
+  const ix = findBioSignal(["ix"]);
+  const iy = findBioSignal(["iy"]);
+  const ud = findBioSignal(["ud_abc_cmd"]);
+  const uq = findBioSignal(["uq_abc_cmd"]);
+  return [
+    { id: "p1", preset: "speed" },
+    { id: "p2", preset: "iq" },
+    { id: "p3", preset: "id" },
+    { id: "p4", preset: "phase", split: false },
+    { id: "p5", preset: "duty", split: false },
+    { id: "p6", preset: "gauge_rpm", min: 0, max: 1200, safeMax: 100 },
+    { id: "p7", preset: "torque" },
+    { id: "p8", preset: "custom", customSignals: [ix, iy].filter(Boolean) },
+    { id: "p9", preset: "custom", customSignals: [ud, uq].filter(Boolean) }
+  ];
+}
+
+function visiblePaneList() {
+  if (maximizedPaneId) {
+    const hit = panes.find(p => p.id === maximizedPaneId);
+    if (hit) return [hit];
+    maximizedPaneId = null;
+  }
+  const n = layoutMode === "1x1" ? 1 : layoutMode === "2x2" ? 4 : layoutMode === "1p5" ? 6 : 9;
+  return panes.slice(0, n);
+}
 
 function collectActiveBioKeys() {
   const keys = [];
   const add = k => { if (k && k.startsWith("bio:") && !keys.includes(k)) keys.push(k); };
-  for (const c of cards) {
-    if (c.type === "plot") (c.traces || []).forEach(tr => add(tr.signal));
-    else add(c.signal);
+  // 订阅全部 9 个分屏槽位信号，运行中自由切换 1×1 / 2×2 / 1+5 / 3×3 均有实时曲线
+  for (const pane of panes) {
+    if (pane.preset === "stat" && pane.statSignal) add(pane.statSignal);
+    else if (pane.preset !== "gauge_rpm") {
+      const { groups } = resolvePresetTraces(pane);
+      for (const g of groups) for (const tr of g.traces) add(tr.signal);
+    }
   }
   return keys;
 }
@@ -179,24 +373,9 @@ function resolveSignalGetter(sigKey) {
     const bioPath = sigKey.slice(4);
     const activeList = runSignalPaths || collectActiveBioKeys().map(k => k.slice(4));
     const idx = activeList.indexOf(bioPath);
-    const low = bioPath.toLowerCase();
-    const previewFallback = p => {
-      if (low.includes("rpm_cmd") || low.includes("n_ref")) return p?.target ?? null;
-      if (low.includes("rpm_fb") || low.includes("n_meas")) return p?.rpm ?? null;
-      if (low.includes("torque")) return p?.meter_valid ? p.torque : null;
-      if (low.includes("power")) return p?.meter_valid ? p.power : null;
-      if (low.endsWith("ia") || low.includes("_ia")) return mock ? p?.phase?.[0] : null;
-      if (low.endsWith("ib") || low.includes("_ib")) return mock ? p?.phase?.[1] : null;
-      if (low.endsWith("ic") || low.includes("_ic")) return mock ? p?.phase?.[2] : null;
-      return null;
-    };
     if (idx >= 0) {
-      return p => {
-        if (Array.isArray(p?.extra) && idx < p.extra.length) return p.extra[idx] ?? null;
-        return (!running && !replaying) ? previewFallback(p) : null;
-      };
+      return p => (Array.isArray(p?.extra) && idx < p.extra.length) ? (p.extra[idx] ?? null) : null;
     }
-    return previewFallback;
   }
   return () => null;
 }
@@ -205,374 +384,399 @@ function signalLabel(sigKey) {
   const b = BUILTIN_SIGNALS.find(x => x.key === sigKey);
   if (b) return lang === "en" ? b.en : b.zh;
   if (sigKey && sigKey.startsWith("bio:")) {
-    const p = sigKey.slice(4);
-    return p.split("/").pop() || p;
+    const bp = sigKey.slice(4);
+    const hit = (model?.signals || []).find(s => s.block === bp);
+    return hit ? bioDisplayName(hit) : (bp.split("/").pop() || bp);
   }
   return sigKey || "—";
 }
 
-function allAvailableSignals() {
-  const out = BUILTIN_SIGNALS.map(b => ({ key: b.key, label: lang === "en" ? b.en : b.zh, unit: b.unit }));
-  const seen = new Set(out.map(x => x.key));
-  for (const s of (model?.signals || [])) {
-    const k = "bio:" + s.block;
-    if (seen.has(k)) continue;
-    seen.add(k);
-    const shortName = s.name || s.block.split("/").pop();
-    out.push({ key: k, label: `[BIO] ${shortName} (${s.block})`, unit: "" });
-  }
-  return out;
-}
+// ========== 渲染监控分屏画布 ==========
+let dragPaneId = null;
 
-function defaultCardsForModel(m) {
-  const isDemo = (m?.signals || []).some(s => s.block.startsWith("HOST_TEST_BENCH/"));
-  return [
-    {
-      id: "c_speed_gauge", type: "gauge", titleKey: "def.speedCard", title: "",
-      unit: "rpm", color: "#3b82f6", span: 3, height: "md",
-      signal: "builtin:rpm", min: 0, max: 1200, safeMax: 100, decimals: 1
-    },
-    {
-      id: "c_torque_stat", type: "stat", titleKey: "def.torqueCard", title: "",
-      unit: "N·m", color: "#f59e0b", span: 3, height: "md",
-      signal: "builtin:torque", decimals: 2
-    },
-    {
-      id: "c_power_stat", type: "stat", titleKey: "def.powerCard", title: "",
-      unit: "W", color: "#06b6d4", span: 3, height: "md",
-      signal: "builtin:power", decimals: 1
-    },
-    isDemo
-      ? {
-          id: "c_demo_stat", type: "stat", title: "虚拟测试转速 (HOST_TEST)",
-          unit: "rpm", color: "#10b981", span: 3, height: "md",
-          signal: "bio:HOST_TEST_BENCH/sig_demo_rpm_fb", decimals: 1
-        }
-      : {
-          id: "c_time_stat", type: "stat", titleKey: "def.timeCard", title: "",
-          unit: "s", color: "#10b981", span: 3, height: "md",
-          signal: "builtin:time", decimals: 2
-        },
-    {
-      id: "c_plot_speed", type: "plot", titleKey: "def.plotSpeed", title: "",
-      unit: "rpm", color: "#3b82f6", span: 12, height: "md",
-      yMode: "auto", yMin: 0, yMax: 1200,
-      traces: [
-        { signal: "builtin:rpm", label: "n_meas (rpm)", color: "#3b82f6" },
-        ...(mock ? [{ signal: "builtin:target", label: "n_ref (rpm)", color: "#f59e0b", dash: [5, 4] }] : [])
-      ]
-    },
-    {
-      id: "c_plot_curr", type: "plot", titleKey: "def.plotCurrent", title: "",
-      unit: "A", color: "#10b981", span: 6, height: "md",
-      yMode: "auto", yMin: -10, yMax: 10,
-      traces: isDemo
-        ? [
-            { signal: "bio:HOST_TEST_BENCH/sig_demo_ia", label: "demo_ia (A)", color: "#3b82f6" },
-            { signal: "bio:HOST_TEST_BENCH/sig_demo_ib", label: "demo_ib (A)", color: "#f59e0b" },
-            { signal: "bio:HOST_TEST_BENCH/sig_demo_ic", label: "demo_ic (A)", color: "#10b981" }
-          ]
-        : [
-            { signal: "builtin:ia", label: "ia (A)", color: "#3b82f6" },
-            { signal: "builtin:ib", label: "ib (A)", color: "#f59e0b" },
-            { signal: "builtin:ic", label: "ic (A)", color: "#10b981" }
-          ]
-    },
-    {
-      id: "c_plot_trq", type: "plot", titleKey: "def.plotTorque", title: "",
-      unit: "N·m", color: "#f59e0b", span: 6, height: "md",
-      yMode: "auto", yMin: 0, yMax: 10,
-      traces: [
-        { signal: "builtin:torque", label: "Torque (N·m)", color: "#f59e0b" },
-        { signal: "builtin:power", label: "Power (W)", color: "#06b6d4" }
-      ]
-    }
-  ];
-}
-
-function cardTitle(c) {
-  if (c.title && c.title.trim()) return c.title.trim();
-  if (c.titleKey) return t(c.titleKey);
-  return signalLabel(c.signal);
-}
-
-// ========== 渲染整个 Bento 卡片画布 ==========
 function renderDashboard(preserveUi = false) {
   const prevCursors = preserveUi ? cursors.slice() : [];
   const prevMeasureIdx = preserveUi ? +($("measureSeries")?.value || 0) : 0;
   const prevVis = new Map();
-  const prevX = new Map();
   if (preserveUi) {
-    for (const [id, w] of cardWidgets.entries()) {
-      if (w.uplot) {
-        prevVis.set(id, w.uplot.series.slice(1).map(s => s.show));
-        if (Number.isFinite(w.uplot.scales?.x?.min) && Number.isFinite(w.uplot.scales?.x?.max)) {
-          prevX.set(id, [w.uplot.scales.x.min, w.uplot.scales.x.max]);
-        }
-      }
+    for (const [id, w] of paneWidgets.entries()) {
+      if (w.uplots) prevVis.set(id, w.uplots.map(up => up.u.series.slice(1).map(s => s.show)));
     }
   }
 
-  for (const w of cardWidgets.values()) w.uplot?.destroy();
-  cardWidgets.clear();
+  for (const w of paneWidgets.values()) {
+    if (w.uplots) w.uplots.forEach(up => up.u?.destroy());
+  }
+  paneWidgets.clear();
   allSeriesMeta = [];
   cursors = prevCursors;
 
-  const grid = $("cardGrid");
+  const grid = $("cctvGrid");
   grid.replaceChildren();
+  const activeLayout = maximizedPaneId ? "1x1" : layoutMode;
+  grid.className = "cctv-grid layout-" + activeLayout;
+
+  document.querySelectorAll("#layoutBar button").forEach(b => {
+    b.classList.toggle("active", !maximizedPaneId && b.dataset.layout === layoutMode);
+  });
 
   const cs = getComputedStyle(document.documentElement);
   const gridStroke = cs.getPropertyValue("--grid-line").trim() || "#262d3b";
   const axisStroke = cs.getPropertyValue("--axis-txt").trim() || "#8d99ae";
 
-  for (const card of cards) {
-    const el = make("section", grid, null, `w-card type-${card.type} span-${card.span || 6} h-${card.height || "md"}`);
-    el.dataset.cardId = card.id;
-    el.oncontextmenu = ev => {
+  const visible = visiblePaneList();
+  const customOpts = sortedCustomSignals();
+
+  visible.forEach((pane, slotIdx) => {
+    const el = make("article", grid, null, "cctv-pane");
+    el.dataset.paneId = pane.id;
+
+    // 标题栏：编号 + 选择题下拉 + 可选合并/分两组或自定义下拉 + 图例开关 + 全屏按钮
+    const head = make("header", el, null, "pane-head");
+    head.draggable = true;
+    head.ondragstart = ev => {
+      dragPaneId = pane.id;
+      ev.dataTransfer.effectAllowed = "move";
+    };
+    el.ondragover = ev => {
+      if (dragPaneId && dragPaneId !== pane.id) {
+        ev.preventDefault();
+        el.classList.add("drag-over");
+      }
+    };
+    el.ondragleave = () => el.classList.remove("drag-over");
+    el.ondrop = ev => {
+      el.classList.remove("drag-over");
+      if (!dragPaneId || dragPaneId === pane.id) return;
       ev.preventDefault();
-      openCardContextMenu(card.id, ev.clientX, ev.clientY);
+      const a = panes.findIndex(p => p.id === dragPaneId);
+      const b = panes.findIndex(p => p.id === pane.id);
+      if (a >= 0 && b >= 0) {
+        [panes[a], panes[b]] = [panes[b], panes[a]];
+        persist();
+        renderDashboard(true);
+      }
+      dragPaneId = null;
+    };
+    head.ondblclick = ev => {
+      if (ev.target.closest("select, button, input")) return;
+      maximizedPaneId = maximizedPaneId === pane.id ? null : pane.id;
+      renderDashboard(true);
     };
 
-    const head = make("div", el, null, "w-head");
-    const dot = make("i", head, null, "w-dot");
-    dot.style.background = card.color || "#3b82f6";
-    const titleEl = make("span", head, cardTitle(card), "w-title");
-    titleEl.title = t("card.editTitle");
-    titleEl.onclick = () => openCardEditor(card.id);
+    make("span", head, `#${slotIdx + 1}`, "pane-idx");
 
-    let legBox = null;
-    if (card.type === "plot") {
-      legBox = make("div", head, null, "w-legend");
-    } else if (card.unit) {
-      make("span", head, `[${card.unit}]`, "w-sub");
+    const sel = make("select", head, null, "pane-preset");
+    const presetOrder = ["speed", "iq", "id", "phase", "duty", "torque", "gauge_rpm", "stat", "custom"];
+    for (const k of presetOrder) sel.add(new Option(t("preset." + k), k));
+    sel.value = pane.preset;
+    sel.onchange = () => {
+      pane.preset = sel.value;
+      if (pane.preset === "gauge_rpm" && !Number.isFinite(pane.max)) {
+        pane.min = 0; pane.max = 1200; pane.safeMax = 100;
+      }
+      if (pane.preset === "stat" && !pane.statSignal) pane.statSignal = "builtin:rpm";
+      if (pane.preset === "custom" && !Array.isArray(pane.customSignals)) pane.customSignals = [];
+      persist();
+      renderDashboard(true);
+    };
+
+    // 相电流 / 占空比专属：合并 vs ABC/UVW 分两组切换
+    if (pane.preset === "phase" || pane.preset === "duty") {
+      const tog = make("div", head, null, "pane-split-tog");
+      const bMerge = make("button", tog, t("phase.merge"), !pane.split ? "active" : "");
+      const bSplit = make("button", tog, t("phase.split"), pane.split ? "active" : "");
+      bMerge.onclick = () => { pane.split = false; persist(); renderDashboard(true); };
+      bSplit.onclick = () => { pane.split = true; persist(); renderDashboard(true); };
     }
 
-    const acts = make("div", head, null, "w-actions");
-    const bEdit = make("button", acts, "✎", "w-act-btn");
-    bEdit.title = t("card.editTitle");
-    bEdit.onclick = ev => { ev.stopPropagation(); openCardEditor(card.id); };
-
-    const bSpan = make("button", acts, "⤢", "w-act-btn");
-    bSpan.title = t("card.resizeTitle");
-    bSpan.onclick = ev => {
-      ev.stopPropagation();
-      const seq = [3, 4, 6, 8, 12];
-      card.span = seq[(seq.indexOf(card.span || 6) + 1) % seq.length];
-      persist(); renderDashboard(true);
-    };
-
-    const bMore = make("button", acts, "⋯", "w-act-btn w-act-more");
-    bMore.title = t("card.moreTitle");
-    bMore.onclick = ev => {
-      ev.stopPropagation();
-      const r = bMore.getBoundingClientRect();
-      openCardContextMenu(card.id, r.right, r.bottom + 4);
-    };
-
-    if (card.type === "gauge") {
-      const body = make("div", el, null, "gauge-body");
-      const min = Number.isFinite(card.min) ? card.min : 0;
-      const max = Number.isFinite(card.max) && card.max > min ? card.max : 1200;
-      const mid = (min + max) / 2;
-      const safeMax = Number.isFinite(card.safeMax) ? card.safeMax : null;
-      let safePathHtml = "";
-      if (safeMax != null && safeMax > min && safeMax <= max) {
-        const sf = (safeMax - min) / (max - min);
-        const a1 = 150 * Math.PI / 180;
-        const a2 = (150 + sf * 240) * Math.PI / 180;
-        const rSafe = 69;
-        const x1 = (90 + rSafe * Math.cos(a1)).toFixed(1), y1 = (88 + rSafe * Math.sin(a1)).toFixed(1);
-        const x2 = (90 + rSafe * Math.cos(a2)).toFixed(1), y2 = (88 + rSafe * Math.sin(a2)).toFixed(1);
-        const large = sf * 240 > 180 ? 1 : 0;
-        safePathHtml = `<path class="g-safe" d="M ${x1} ${y1} A ${rSafe} ${rSafe} 0 ${large} 1 ${x2} ${y2}" />`;
-      }
-      const svgNS = "http://www.w3.org/2000/svg";
-      const svg = document.createElementNS(svgNS, "svg");
-      svg.setAttribute("class", "gauge-svg");
-      svg.setAttribute("viewBox", "0 0 180 132");
-      svg.innerHTML =
-        `<path class="g-track" d="M 36.3 119 A 62 62 0 1 1 143.7 119" />` +
-        `<path class="g-val" stroke="${card.color || "#3b82f6"}" d="M 36.3 119 A 62 62 0 1 1 143.7 119" stroke-dasharray="260" stroke-dashoffset="260" />` +
-        safePathHtml +
-        `<g class="g-needle-grp" transform="rotate(-120 90 88)"><line x1="90" y1="88" x2="90" y2="34" class="g-needle" /><circle cx="90" cy="88" r="5" class="g-hub" /></g>` +
-        `<text x="18" y="128" class="g-tick">${min}</text>` +
-        `<text x="90" y="14" text-anchor="middle" class="g-tick">${Number(mid.toFixed(1))}</text>` +
-        `<text x="164" y="128" text-anchor="end" class="g-tick g-tick-edit" data-edit-max="1">${max}</text>`;
-      body.append(svg);
-
-      const maxTick = svg.querySelector("[data-edit-max]");
-      if (maxTick) {
-        const tipTitle = document.createElementNS(svgNS, "title");
-        tipTitle.textContent = t("card.clickMaxTip");
-        maxTick.append(tipTitle);
-        maxTick.onclick = ev => {
-          ev.stopPropagation();
-          openInlineGaugeMaxEditor(card, body);
-        };
-      }
-
-      const read = make("div", body, null, "gauge-read");
-      const out = make("output", read, "0.0");
-      out.style.color = card.color || "var(--accent-hi)";
-      make("em", read, card.unit || "");
-
-      cardWidgets.set(card.id, {
-        type: "gauge", card, el, out,
-        arc: svg.querySelector(".g-val"),
-        needle: svg.querySelector(".g-needle-grp"),
-        get: resolveSignalGetter(card.signal)
-      });
-    } else if (card.type === "stat") {
-      const body = make("div", el, null, "stat-body");
-      const main = make("div", body, null, "stat-main");
-      const out = make("output", main, "—");
-      out.style.color = card.color || "var(--text)";
-      make("em", main, card.unit || "");
-
-      const svgNS = "http://www.w3.org/2000/svg";
-      const spark = document.createElementNS(svgNS, "svg");
-      spark.setAttribute("class", "stat-spark");
-      spark.setAttribute("viewBox", "0 0 200 42");
-      spark.setAttribute("preserveAspectRatio", "none");
-      const poly = document.createElementNS(svgNS, "polyline");
-      poly.setAttribute("fill", "none");
-      poly.setAttribute("stroke", card.color || "#3b82f6");
-      poly.setAttribute("stroke-width", "1.8");
-      poly.setAttribute("stroke-linecap", "round");
-      poly.setAttribute("stroke-linejoin", "round");
-      spark.append(poly);
-      body.append(spark);
-
-      const foot = make("div", body, null, "stat-foot");
-      const sigName = make("span", foot, signalLabel(card.signal));
-      const rangeSpan = make("span", foot, "—");
-      cardWidgets.set(card.id, {
-        type: "stat", card, el, out, poly, sigName, rangeSpan,
-        get: resolveSignalGetter(card.signal)
-      });
-    } else if (card.type === "plot") {
-      const plotBox = make("div", el, null, "plot-body");
-      const traces = (card.traces && card.traces.length) ? card.traces : [{ signal: "builtin:rpm", label: "n_meas (rpm)", color: "#3b82f6" }];
-      const defs = traces.map((tr, i) => ({
-        label: tr.label || signalLabel(tr.signal),
-        get: resolveSignalGetter(tr.signal),
-        stroke: tr.color || sdiColors[i % sdiColors.length],
-        width: i === 0 ? 1.9 : 1.5,
-        dash: tr.dash,
-        show: true
-      }));
-      const savedVis = prevVis.get(card.id);
-      if (savedVis && savedVis.length === defs.length) {
-        defs.forEach((d, idx) => { d.show = savedVis[idx]; });
-      }
-      const scales = {
-        x: { time: false },
-        y: card.yMode === "manual" && Number.isFinite(card.yMin) && Number.isFinite(card.yMax) && card.yMax > card.yMin
-          ? { auto: false, range: [card.yMin, card.yMax] }
-          : { auto: true }
+    // 自定义观测 / 实时数字卡专属下拉
+    if (pane.preset === "custom") {
+      const csel = make("select", head, null, "pane-custom-sel");
+      csel.add(new Option(lang === "en" ? "+ Add Signal…" : "+ 添加观测信号…", ""));
+      for (const o of customOpts) csel.add(new Option(o.label, o.key));
+      csel.onchange = () => {
+        if (!csel.value) return;
+        pane.customSignals = pane.customSignals || [];
+        if (!pane.customSignals.includes(csel.value)) {
+          pane.customSignals.push(csel.value);
+          persist();
+          renderDashboard(true);
+        }
+        csel.value = "";
       };
-      const axisStyle = { stroke: axisStroke, font: "10.5px Consolas", grid: { stroke: gridStroke, width: 1 }, ticks: { show: false }, gap: 5 };
-      const axes = [
-        { ...axisStyle, size: 22, values: (_, v) => v.map(x => Number(x).toFixed(1) + "s") },
-        { ...axisStyle, scale: "y", size: 46 }
-      ];
-      const u = new uPlot({
-        width: Math.max(240, plotBox.clientWidth || 420),
-        height: Math.max(120, plotBox.clientHeight || 180),
-        legend: { show: false },
-        cursor: { sync: { key: syncGroup.key }, drag: { x: true, y: false } },
-        scales, axes,
-        series: [{}, ...defs.map(d => ({ label: d.label, stroke: d.stroke, width: d.width, dash: d.dash, show: d.show !== false }))],
-        hooks: { draw: [self => drawMarkers(self)] }
-      }, colsFor(data, defs), plotBox);
-
-      if (preserveUi && prevX.has(card.id)) {
-        const [mn, mx] = prevX.get(card.id);
-        u.setScale("x", { min: mn, max: mx });
-      }
-
-      defs.forEach((d, idx) => {
-        allSeriesMeta.push({ label: `${cardTitle(card)} · ${d.label}`, get: d.get });
-        const btn = make("button", legBox);
-        make("i", btn).style.background = d.stroke;
-        btn.append(d.label);
-        if (d.show === false) btn.classList.add("off");
-        btn.onclick = ev => {
-          ev.stopPropagation();
-          const vis = !u.series[idx + 1].show;
-          u.setSeries(idx + 1, { show: vis });
-          btn.classList.toggle("off", !vis);
-        };
-      });
-
-      u.over.onclick = ev => {
-        if (!measuring || !data.length) return;
-        const idx = u.posToIdx(ev.clientX - u.over.getBoundingClientRect().left);
-        if (cursors.length === 2) cursors = [];
-        if (data[idx]) cursors.push(idx);
-        for (const w of cardWidgets.values()) if (w.uplot) drawMarkers(w.uplot);
-        updateMeasureText();
+    } else if (pane.preset === "stat") {
+      const ssel = make("select", head, null, "pane-custom-sel");
+      for (const o of customOpts) ssel.add(new Option(o.label, o.key));
+      ssel.value = pane.statSignal || "builtin:rpm";
+      ssel.onchange = () => {
+        pane.statSignal = ssel.value;
+        persist();
+        renderDashboard(true);
       };
-
-      cardWidgets.set(card.id, { type: "plot", card, el, plotBox, uplot: u, defs });
     }
-  }
+
+    const legBox = make("div", head, null, "w-legend");
+
+    const zBtn = make("button", head, maximizedPaneId === pane.id ? "🗗" : "⛶", "pane-zoom-btn");
+    zBtn.title = maximizedPaneId === pane.id ? "退回分屏" : "全屏放大（或双击标题栏）";
+    zBtn.onclick = () => {
+      maximizedPaneId = maximizedPaneId === pane.id ? null : pane.id;
+      renderDashboard(true);
+    };
+
+    const body = make("div", el, null, "pane-body");
+
+    if (pane.preset === "gauge_rpm") {
+      renderGaugePane(pane, body, el);
+    } else if (pane.preset === "stat") {
+      renderStatPane(pane, body, el);
+    } else {
+      renderPlotPane(pane, body, legBox, el, gridStroke, axisStroke, prevVis.get(pane.id));
+    }
+  });
 
   options("measureSeries", allSeriesMeta.map((m, i) => [i, m.label]), preserveUi ? Math.min(prevMeasureIdx, Math.max(0, allSeriesMeta.length - 1)) : 0);
-  if (preserveUi && cursors.length) for (const w of cardWidgets.values()) if (w.uplot) drawMarkers(w.uplot);
+  if (preserveUi && cursors.length) {
+    for (const w of paneWidgets.values()) if (w.uplots) w.uplots.forEach(up => drawMarkers(up.u));
+  }
   updateMeasureText();
-  updateAllCardsLive(data.length ? data.at(-1) : null);
+  updateAllLive(data.length ? data.at(-1) : null);
   requestAnimationFrame(resizeAllCharts);
 }
 
-function openInlineGaugeMaxEditor(card, container) {
-  $("settingsMenu").hidden = $("buildMenu").hidden = $("stopMenu").hidden = $("cardCtxMenu").hidden = true;
-  container.querySelector(".inline-range-pop")?.remove();
-  const pop = make("div", container, null, "inline-range-pop");
-  make("span", pop, "Max:");
-  const inp = make("input", pop);
-  inp.type = "number"; inp.step = "any"; inp.value = String(card.max ?? 1200);
-  const ok = make("button", pop, "✓", "primary");
-  const commit = () => {
-    const v = Number(inp.value);
-    const min = Number.isFinite(card.min) ? card.min : 0;
-    if (Number.isFinite(v) && v > min) {
-      card.max = v;
-      persist();
-      renderDashboard(true);
-      log(lang === "en" ? `${cardTitle(card)} max range updated to ${v}` : `${cardTitle(card)} 最大量程已更新为 ${v}`);
-    } else {
-      pop.remove();
-    }
-  };
-  ok.onclick = commit;
-  inp.onkeydown = ev => {
-    if (ev.key === "Enter") commit();
-    if (ev.key === "Escape") pop.remove();
-  };
-  pop.onclick = ev => ev.stopPropagation();
-  inp.focus(); inp.select();
+function renderGaugePane(pane, container, el) {
+  const body = make("div", container, null, "gauge-body");
+  const min = Number.isFinite(pane.min) ? pane.min : 0;
+  const max = Number.isFinite(pane.max) && pane.max > min ? pane.max : 1200;
+  const mid = (min + max) / 2;
+  const safeMax = Number.isFinite(pane.safeMax) ? pane.safeMax : 100;
+  let safePathHtml = "";
+  if (safeMax != null && safeMax > min && safeMax <= max) {
+    const sf = (safeMax - min) / (max - min);
+    const a1 = 150 * Math.PI / 180;
+    const a2 = (150 + sf * 240) * Math.PI / 180;
+    const rSafe = 69;
+    const x1 = (90 + rSafe * Math.cos(a1)).toFixed(1), y1 = (88 + rSafe * Math.sin(a1)).toFixed(1);
+    const x2 = (90 + rSafe * Math.cos(a2)).toFixed(1), y2 = (88 + rSafe * Math.sin(a2)).toFixed(1);
+    const large = sf * 240 > 180 ? 1 : 0;
+    safePathHtml = `<path class="g-safe" d="M ${x1} ${y1} A ${rSafe} ${rSafe} 0 ${large} 1 ${x2} ${y2}" />`;
+  }
+  const svgNS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNS, "svg");
+  svg.setAttribute("class", "gauge-svg");
+  svg.setAttribute("viewBox", "0 0 180 132");
+  svg.innerHTML =
+    `<path class="g-track" d="M 36.3 119 A 62 62 0 1 1 143.7 119" />` +
+    `<path class="g-val" stroke="#3b82f6" d="M 36.3 119 A 62 62 0 1 1 143.7 119" stroke-dasharray="260" stroke-dashoffset="260" />` +
+    safePathHtml +
+    `<g class="g-needle-grp" transform="rotate(-120 90 88)"><line x1="90" y1="88" x2="90" y2="34" class="g-needle" /><circle cx="90" cy="88" r="5" class="g-hub" /></g>` +
+    `<text x="18" y="128" class="g-tick">${min}</text>` +
+    `<text x="90" y="14" text-anchor="middle" class="g-tick">${Number(mid.toFixed(1))}</text>` +
+    `<text x="164" y="128" text-anchor="end" class="g-tick g-tick-edit" data-edit-max="1">${max}</text>`;
+  body.append(svg);
+
+  const maxTick = svg.querySelector("[data-edit-max]");
+  if (maxTick) {
+    maxTick.onclick = ev => {
+      ev.stopPropagation();
+      body.querySelector(".inline-range-pop")?.remove();
+      const pop = make("div", body, null, "inline-range-pop");
+      make("span", pop, "Max:");
+      const inp = make("input", pop);
+      inp.type = "number"; inp.step = "any"; inp.value = String(max);
+      const ok = make("button", pop, "✓", "primary");
+      const commit = () => {
+        const v = Number(inp.value);
+        if (Number.isFinite(v) && v > min) {
+          pane.max = v; persist(); renderDashboard(true);
+        } else pop.remove();
+      };
+      ok.onclick = commit;
+      inp.onkeydown = e => { if (e.key === "Enter") commit(); if (e.key === "Escape") pop.remove(); };
+      inp.focus(); inp.select();
+    };
+  }
+
+  const read = make("div", body, null, "gauge-read");
+  const out = make("output", read, "0.0");
+  out.style.color = "var(--accent-hi)";
+  make("em", read, "rpm");
+
+  paneWidgets.set(pane.id, {
+    kind: "gauge", pane, el, out,
+    arc: svg.querySelector(".g-val"),
+    needle: svg.querySelector(".g-needle-grp"),
+    get: resolveSignalGetter("builtin:rpm")
+  });
 }
 
-function updateAllCardsLive(point) {
+function renderStatPane(pane, container, el) {
+  const sigKey = pane.statSignal || "builtin:rpm";
+  const body = make("div", container, null, "stat-body");
+  const main = make("div", body, null, "stat-main");
+  const out = make("output", main, "—");
+  const unit = BUILTIN_SIGNALS.find(b => b.key === sigKey)?.unit || "";
+  make("em", main, unit);
+
+  const svgNS = "http://www.w3.org/2000/svg";
+  const spark = document.createElementNS(svgNS, "svg");
+  spark.setAttribute("class", "stat-spark");
+  spark.setAttribute("viewBox", "0 0 200 42");
+  spark.setAttribute("preserveAspectRatio", "none");
+  const poly = document.createElementNS(svgNS, "polyline");
+  poly.setAttribute("fill", "none");
+  poly.setAttribute("stroke", "#3b82f6");
+  poly.setAttribute("stroke-width", "1.8");
+  spark.append(poly);
+  body.append(spark);
+
+  const foot = make("div", body, null, "stat-foot");
+  make("span", foot, signalLabel(sigKey));
+  const rangeSpan = make("span", foot, "—");
+  paneWidgets.set(pane.id, {
+    kind: "stat", pane, el, out, poly, rangeSpan,
+    get: resolveSignalGetter(sigKey)
+  });
+}
+
+function renderPlotPane(pane, container, legBox, el, gridStroke, axisStroke, savedVisGroups) {
+  const { groups } = resolvePresetTraces(pane);
+  const splitMode = groups.length > 1;
+  const wrap = make("div", container, null, splitMode ? "plot-split-wrap" : "plot-body");
+  const uplots = [];
+
+  groups.forEach((grp, gIdx) => {
+    const plotBox = splitMode ? make("div", wrap, null, "plot-sub") : wrap;
+    if (splitMode && grp.title) make("span", plotBox, grp.title, "plot-sub-tag");
+
+    const defs = grp.traces.map((tr, i) => ({
+      signal: tr.signal,
+      label: tr.label,
+      get: resolveSignalGetter(tr.signal),
+      stroke: tr.color || sdiColors[i % sdiColors.length],
+      width: i === 0 ? 1.8 : 1.45,
+      dash: tr.dash || undefined,
+      removable: !!tr.removable,
+      show: true
+    }));
+    const savedVis = savedVisGroups?.[gIdx];
+    if (savedVis && savedVis.length === defs.length) {
+      defs.forEach((d, idx) => { d.show = savedVis[idx]; });
+    }
+
+    const scales = { x: { time: false }, y: { auto: true } };
+    const axisStyle = { stroke: axisStroke, font: "10px Consolas", grid: { stroke: gridStroke, width: 1 }, ticks: { show: false }, gap: 4 };
+    const axes = [
+      { ...axisStyle, size: 20, values: (_, v) => v.map(x => Number(x).toFixed(1) + "s") },
+      { ...axisStyle, scale: "y", size: 44 }
+    ];
+
+    const u = new uPlot({
+      width: Math.max(180, plotBox.clientWidth || 320),
+      height: Math.max(80, plotBox.clientHeight || 160),
+      legend: { show: false },
+      cursor: { sync: { key: syncGroup.key }, drag: { x: true, y: false } },
+      scales, axes,
+      series: [{}, ...defs.map(d => ({ label: d.label, stroke: d.stroke, width: d.width, dash: d.dash, show: d.show !== false }))],
+      hooks: {
+        draw: [self => drawMarkers(self)],
+        setSelect: [self => { if (self.select.width > 4) manualZoomed = true; }]
+      }
+    }, colsFor(data, defs), plotBox);
+    applyTimeWindow(u, data);
+
+    // 仿 MATLAB 图例点击显隐单条曲线
+    defs.forEach((d, idx) => {
+      allSeriesMeta.push({ label: `${t("preset." + pane.preset)} · ${d.label}`, get: d.get });
+      const btn = make("button", legBox);
+      make("i", btn).style.background = d.stroke;
+      btn.append(d.label);
+      if (d.show === false) btn.classList.add("off");
+      btn.onclick = ev => {
+        ev.stopPropagation();
+        const vis = !u.series[idx + 1].show;
+        u.setSeries(idx + 1, { show: vis });
+        btn.classList.toggle("off", !vis);
+      };
+      if (d.removable) {
+        const rm = make("span", btn, "×", "trace-rm");
+        rm.onclick = ev => {
+          ev.stopPropagation();
+          pane.customSignals = (pane.customSignals || []).filter(k => k !== d.signal);
+          persist();
+          renderDashboard(true);
+        };
+      }
+    });
+
+    u.over.onclick = ev => {
+      if (!measuring || !data.length) return;
+      const idx = u.posToIdx(ev.clientX - u.over.getBoundingClientRect().left);
+      if (cursors.length === 2) cursors = [];
+      if (data[idx]) cursors.push(idx);
+      for (const w of paneWidgets.values()) if (w.uplots) w.uplots.forEach(up => drawMarkers(up.u));
+      updateMeasureText();
+    };
+
+    uplots.push({ u, defs, box: plotBox });
+  });
+
+  paneWidgets.set(pane.id, { kind: "plot", pane, el, uplots });
+}
+
+function colsFor(rows, defs) {
+  if (!rows.length) return [[0, 1], ...defs.map(() => [null, null])];
+  return [rows.map(x => x.t), ...defs.map(d => rows.map(p => d.get(p) ?? null))];
+}
+
+function applyTimeWindow(u, rows) {
+  if (manualZoomed || !rows.length) return;
+  const tMax = rows[rows.length - 1].t;
+  if (timeWinMode === "roll") {
+    const win = Math.max(0.5, timeWinSec);
+    const minX = Math.max(0, tMax - win);
+    const maxX = Math.max(minX + win, tMax);
+    u.setScale("x", { min: minX, max: maxX });
+  } else {
+    u.setScale("x", { min: 0, max: Math.max(1, tMax) });
+  }
+}
+
+function updateHud(point) {
+  const rpm = point?.rpm;
+  show("hudRpm", Number.isFinite(rpm) ? rpm.toFixed(1) : "—");
+  const safeTag = $("hudSafeTag");
+  if (Number.isFinite(rpm)) {
+    const isSafe = Math.abs(rpm) <= 100;
+    safeTag.textContent = isSafe ? "≤100 安全" : ">100 禁急停";
+    safeTag.className = "safe-tag " + (isSafe ? "safe" : "unsafe");
+  } else {
+    safeTag.textContent = "—";
+    safeTag.className = "safe-tag";
+  }
+  show("hudTorque", point?.meter_valid && Number.isFinite(point.torque) ? point.torque.toFixed(2) : "—");
+  show("hudPower", point?.meter_valid && Number.isFinite(point.power) ? point.power.toFixed(1) : "—");
+  show("hudTime", Number.isFinite(point?.t) ? point.t.toFixed(2) : "0.00");
+}
+
+function updateAllLive(point) {
+  updateHud(point);
   const rows = data;
-  for (const w of cardWidgets.values()) {
-    if (w.type === "gauge") {
+  for (const w of paneWidgets.values()) {
+    if (w.kind === "gauge") {
       const val = point ? w.get(point) : NaN;
-      const dec = Math.max(0, Math.min(4, Number.isFinite(w.card.decimals) ? w.card.decimals : 1));
-      w.out.textContent = Number.isFinite(val) ? val.toFixed(dec) : "—";
-      const min = Number.isFinite(w.card.min) ? w.card.min : 0;
-      const max = Number.isFinite(w.card.max) && w.card.max > min ? w.card.max : (min + 1200);
+      w.out.textContent = Number.isFinite(val) ? val.toFixed(1) : "—";
+      const min = Number.isFinite(w.pane.min) ? w.pane.min : 0;
+      const max = Number.isFinite(w.pane.max) && w.pane.max > min ? w.pane.max : 1200;
       const raw = min >= 0 ? Math.abs(val) : val;
       const clamped = Number.isFinite(raw) ? Math.max(min, Math.min(max, raw)) : min;
       const frac = Math.max(0, Math.min(1, (clamped - min) / (max - min)));
-      const deg = -120 + frac * 240;
-      w.needle.setAttribute("transform", `rotate(${deg.toFixed(1)} 90 88)`);
+      w.needle.setAttribute("transform", `rotate(${(-120 + frac * 240).toFixed(1)} 90 88)`);
       w.arc.setAttribute("stroke-dashoffset", String((260 * (1 - frac)).toFixed(1)));
-    } else if (w.type === "stat") {
+    } else if (w.kind === "stat") {
       const val = point ? w.get(point) : NaN;
-      const dec = Math.max(0, Math.min(4, Number.isFinite(w.card.decimals) ? w.card.decimals : 2));
-      w.out.textContent = Number.isFinite(val) ? val.toFixed(dec) : "—";
+      w.out.textContent = Number.isFinite(val) ? val.toFixed(2) : "—";
       if (rows.length > 1) {
         const stride = Math.max(1, Math.floor(rows.length / 80));
         const pts = [];
@@ -583,20 +787,12 @@ function updateAllCardsLive(point) {
         }
         if (pts.length > 1) {
           const span = (mx - mn) || 1;
-          const coords = pts.map((y, idx) => `${(idx * 200 / (pts.length - 1)).toFixed(1)},${(38 - ((y - mn) / span) * 34).toFixed(1)}`).join(" ");
-          w.poly.setAttribute("points", coords);
-          w.rangeSpan.textContent = `${mn.toFixed(Math.min(dec, 1))} ~ ${mx.toFixed(Math.min(dec, 1))}`;
-        } else {
-          w.poly.setAttribute("points", "");
-          w.rangeSpan.textContent = "—";
+          w.poly.setAttribute("points", pts.map((y, idx) => `${(idx * 200 / (pts.length - 1)).toFixed(1)},${(38 - ((y - mn) / span) * 34).toFixed(1)}`).join(" "));
+          w.rangeSpan.textContent = `${mn.toFixed(1)} ~ ${mx.toFixed(1)}`;
         }
       }
     }
   }
-}
-
-function colsFor(rows, defs) {
-  return [rows.map(x => x.t), ...defs.map(d => rows.map(p => d.get(p) ?? null))];
 }
 
 function drawMarkers(u) {
@@ -611,25 +807,37 @@ function drawMarkers(u) {
 }
 
 function resizeAllCharts() {
-  for (const w of cardWidgets.values()) {
-    if (w.uplot && w.plotBox) {
-      const cw = w.plotBox.clientWidth, ch = w.plotBox.clientHeight;
-      if (cw > 60 && ch > 40) w.uplot.setSize({ width: cw, height: ch });
+  for (const w of paneWidgets.values()) {
+    if (w.uplots) {
+      for (const up of w.uplots) {
+        const cw = up.box.clientWidth, ch = up.box.clientHeight;
+        if (cw > 60 && ch > 40) up.u.setSize({ width: cw, height: ch });
+      }
     }
   }
 }
 new ResizeObserver(resizeAllCharts).observe($("cardCanvas"));
 
-function resetZoom() {
-  for (const w of cardWidgets.values()) {
-    if (w.uplot) w.uplot.setData(colsFor(data, w.defs));
+function refreshPlotsNow() {
+  for (const w of paneWidgets.values()) {
+    if (w.uplots) {
+      for (const up of w.uplots) {
+        up.u.setData(colsFor(data, up.defs), false);
+        applyTimeWindow(up.u, data);
+      }
+    }
   }
+}
+
+function resetZoom() {
+  manualZoomed = false;
+  refreshPlotsNow();
 }
 on("fit", resetZoom);
 on("cursor", () => {
   measuring = !measuring; cursors = [];
   $("cursor").classList.toggle("btn-accent", measuring);
-  for (const w of cardWidgets.values()) if (w.uplot) drawMarkers(w.uplot);
+  for (const w of paneWidgets.values()) if (w.uplots) w.uplots.forEach(up => drawMarkers(up.u));
   updateMeasureText();
 });
 $("measureSeries").onchange = updateMeasureText;
@@ -652,224 +860,61 @@ function updateMeasureText() {
   show("delta", `A=${a.t.toFixed(3)}s B=${b.t.toFixed(3)}s | Δt=${Math.abs(b.t - a.t).toFixed(3)}s | Δy=${dy} | Mean=${f(cnt ? sum / cnt : NaN)} | RMS=${f(cnt ? Math.sqrt(sq / cnt) : NaN)} | Pk-Pk=${f(cnt ? mx - mn : NaN)}`);
 }
 
-// ========== 右键卡片上下文菜单 & 卡片编辑器 ==========
-function openCardContextMenu(cardId, x, y) {
-  const card = cards.find(c => c.id === cardId);
-  if (!card) return;
-  ctxCardId = cardId;
-  $("buildMenu").hidden = $("stopMenu").hidden = $("settingsMenu").hidden = true;
-  const menu = $("cardCtxMenu");
-  menu.hidden = false;
-  $("ctxTypeGauge").classList.toggle("active", card.type === "gauge");
-  $("ctxTypeStat").classList.toggle("active", card.type === "stat");
-  $("ctxTypePlot").classList.toggle("active", card.type === "plot");
-  menu.querySelectorAll("[data-ctx-w]").forEach(b => b.classList.toggle("active", Number(b.dataset.ctxW) === (card.span || 6)));
-  menu.querySelectorAll("[data-ctx-h]").forEach(b => b.classList.toggle("active", b.dataset.ctxH === (card.height || "md")));
-  const rect = menu.getBoundingClientRect();
-  const left = Math.min(window.innerWidth - rect.width - 8, Math.max(8, x));
-  const top = Math.min(window.innerHeight - rect.height - 8, Math.max(8, y));
-  menu.style.left = left + "px";
-  menu.style.top = top + "px";
-}
-
-on("ctxEdit", () => { $("cardCtxMenu").hidden = true; openCardEditor(ctxCardId); });
-function switchCardType(nextType) {
-  const card = cards.find(c => c.id === ctxCardId);
-  if (!card) return;
-  card.type = nextType;
-  if (nextType === "plot" && (!card.traces || !card.traces.length)) {
-    card.traces = [{ signal: card.signal || "builtin:rpm", label: signalLabel(card.signal || "builtin:rpm"), color: card.color || "#3b82f6" }];
-    if (card.span < 6) card.span = 6;
-  } else if (nextType !== "plot" && !card.signal) {
-    card.signal = card.traces?.[0]?.signal || "builtin:rpm";
-  }
-  if (nextType === "gauge" && !Number.isFinite(card.max)) { card.min = 0; card.max = 1200; }
-  $("cardCtxMenu").hidden = true;
-  persist(); renderDashboard(true);
-}
-on("ctxTypeGauge", () => switchCardType("gauge"));
-on("ctxTypeStat", () => switchCardType("stat"));
-on("ctxTypePlot", () => switchCardType("plot"));
-document.querySelectorAll("[data-ctx-w]").forEach(b => {
-  b.onclick = () => {
-    const c = cards.find(x => x.id === ctxCardId);
-    if (c) { c.span = Number(b.dataset.ctxW); persist(); renderDashboard(true); }
-    $("cardCtxMenu").hidden = true;
+// ========== 监控分屏 & 自定义时间窗控件 ==========
+document.querySelectorAll("#layoutBar button").forEach(btn => {
+  btn.onclick = () => {
+    layoutMode = localStorage.sgLayout = btn.dataset.layout;
+    maximizedPaneId = null;
+    renderDashboard(true);
   };
 });
-document.querySelectorAll("[data-ctx-h]").forEach(b => {
-  b.onclick = () => {
-    const c = cards.find(x => x.id === ctxCardId);
-    if (c) { c.height = b.dataset.ctxH; persist(); renderDashboard(true); }
-    $("cardCtxMenu").hidden = true;
-  };
-});
-on("ctxMovePrev", () => {
-  const i = cards.findIndex(c => c.id === ctxCardId);
-  if (i > 0) { [cards[i - 1], cards[i]] = [cards[i], cards[i - 1]]; persist(); renderDashboard(true); }
-  $("cardCtxMenu").hidden = true;
-});
-on("ctxMoveNext", () => {
-  const i = cards.findIndex(c => c.id === ctxCardId);
-  if (i >= 0 && i < cards.length - 1) { [cards[i + 1], cards[i]] = [cards[i], cards[i + 1]]; persist(); renderDashboard(true); }
-  $("cardCtxMenu").hidden = true;
-});
-on("ctxDup", () => {
-  const i = cards.findIndex(c => c.id === ctxCardId);
-  if (i >= 0) {
-    const copy = JSON.parse(JSON.stringify(cards[i]));
-    copy.id = "c_" + Date.now();
-    copy.title = cardTitle(copy) + " (2)";
-    delete copy.titleKey;
-    cards.splice(i + 1, 0, copy);
-    persist(); renderDashboard(true);
-  }
-  $("cardCtxMenu").hidden = true;
-});
-on("ctxDel", () => {
-  cards = cards.filter(c => c.id !== ctxCardId);
-  $("cardCtxMenu").hidden = true;
-  persist(); renderDashboard(true);
-});
-
-function syncEditorSections() {
-  const tp = $("ceType").value;
-  $("ceSingleSec").hidden = tp === "plot";
-  $("ceGaugeRangeRow").hidden = tp !== "gauge";
-  $("cePlotSec").hidden = tp !== "plot";
-  const manual = $("ceYMode").value === "manual";
-  $("ceYMin").disabled = $("ceYMax").disabled = !manual;
+function syncTimeWinUi() {
+  $("btnWinRoll").classList.toggle("active", timeWinMode === "roll");
+  $("btnWinFull").classList.toggle("active", timeWinMode === "full");
+  $("timeWinSec").disabled = timeWinMode !== "roll";
+  $("timeWinSec").value = String(timeWinSec);
 }
-$("ceType").onchange = syncEditorSections;
-$("ceYMode").onchange = syncEditorSections;
-
-function renderEditorTraces() {
-  const box = $("ceTracesList");
-  box.replaceChildren();
-  const sigOpts = allAvailableSignals();
-  editorTraces.forEach((tr, idx) => {
-    const row = make("div", box, null, "trace-edit-row");
-    const sel = make("select", row);
-    for (const o of sigOpts) sel.add(new Option(o.label, o.key));
-    sel.value = tr.signal;
-    if (sel.selectedIndex < 0 && sel.options.length) sel.selectedIndex = 0;
-    sel.onchange = () => { tr.signal = sel.value; if (!tr.customLabel) { tr.label = signalLabel(sel.value); nameInp.value = tr.label; } };
-    const nameInp = make("input", row);
-    nameInp.value = tr.label || signalLabel(tr.signal);
-    nameInp.oninput = () => { tr.label = nameInp.value; tr.customLabel = true; };
-    const colInp = make("input", row);
-    colInp.type = "color";
-    colInp.value = tr.color || sdiColors[idx % sdiColors.length];
-    colInp.oninput = () => { tr.color = colInp.value; };
-    const del = make("button", row, "×", "trace-del-btn");
-    del.type = "button";
-    del.onclick = () => { editorTraces.splice(idx, 1); renderEditorTraces(); };
-  });
-}
-on("ceAddTrace", () => {
-  const sigs = allAvailableSignals();
-  const nextSig = sigs[editorTraces.length % sigs.length];
-  editorTraces.push({ signal: nextSig.key, label: nextSig.label.replace(/^\[BIO\]\s*/, ""), color: sdiColors[editorTraces.length % sdiColors.length] });
-  renderEditorTraces();
+on("btnWinRoll", () => {
+  timeWinMode = localStorage.sgTimeWinMode = "roll";
+  manualZoomed = false;
+  syncTimeWinUi();
+  refreshPlotsNow();
 });
-
-function openCardEditor(cardId) {
-  editingCardId = cardId;
-  const isNew = !cardId;
-  const card = isNew
-    ? { id: "c_" + Date.now(), type: "plot", title: "", unit: "", color: "#3b82f6", span: 6, height: "md", signal: "builtin:rpm", min: 0, max: 1800, safeMax: 100, decimals: 1, yMode: "auto", yMin: -10, yMax: 10, traces: [{ signal: "builtin:rpm", label: "n_meas (rpm)", color: "#3b82f6" }] }
-    : cards.find(c => c.id === cardId);
-  if (!card) return;
-
-  show("ceHeading", isNew ? t("ce.titleNew") : t("ce.titleEdit"));
-  $("ceDelete").hidden = isNew;
-  $("ceType").value = card.type;
-  $("ceTitle").value = card.title || (card.titleKey ? t(card.titleKey) : "");
-  $("ceUnit").value = card.unit || "";
-  $("ceSpan").value = String(card.span || 6);
-  $("ceHeight").value = card.height || "md";
-  $("ceColor").value = card.color || "#3b82f6";
-
-  const sigOpts = allAvailableSignals();
-  options("ceSignal", sigOpts.map(o => [o.key, o.label]), card.signal || card.traces?.[0]?.signal || "builtin:rpm");
-  $("ceDecimals").value = String(card.decimals ?? 1);
-  $("ceMin").value = String(card.min ?? 0);
-  $("ceMax").value = String(card.max ?? 1200);
-  $("ceSafe").value = card.safeMax != null ? String(card.safeMax) : "";
-  $("ceYMode").value = card.yMode || "auto";
-  $("ceYMin").value = String(card.yMin ?? 0);
-  $("ceYMax").value = String(card.yMax ?? 100);
-  editorTraces = JSON.parse(JSON.stringify(card.traces || [{ signal: card.signal || "builtin:rpm", label: signalLabel(card.signal || "builtin:rpm"), color: card.color || "#3b82f6" }]));
-  renderEditorTraces();
-  syncEditorSections();
-  $("cardEditor").showModal();
-}
-
-on("btnAddCard", () => openCardEditor(null));
-on("ceDelete", () => {
-  if (editingCardId) {
-    cards = cards.filter(c => c.id !== editingCardId);
-    persist(); renderDashboard(true);
-  }
-  $("cardEditor").close();
+on("btnWinFull", () => {
+  timeWinMode = localStorage.sgTimeWinMode = "full";
+  manualZoomed = false;
+  syncTimeWinUi();
+  refreshPlotsNow();
 });
-on("ceSave", () => {
-  const tp = $("ceType").value;
-  const minVal = Number($("ceMin").value);
-  const maxVal = Number($("ceMax").value);
-  if (tp === "gauge" && (!Number.isFinite(minVal) || !Number.isFinite(maxVal) || maxVal <= minVal)) {
-    log(lang === "en" ? "Gauge Max must be greater than Min" : "表盘量程上限必须大于下限", true);
-    return;
-  }
-  const yMode = $("ceYMode").value;
-  const yMin = Number($("ceYMin").value);
-  const yMax = Number($("ceYMax").value);
-  if (tp === "plot" && yMode === "manual" && (!Number.isFinite(yMin) || !Number.isFinite(yMax) || yMax <= yMin)) {
-    log(lang === "en" ? "Y-axis Max must be greater than Min" : "手动 Y 轴上限必须大于下限", true);
-    return;
-  }
-  const dec = Math.max(0, Math.min(4, Number($("ceDecimals").value) || 0));
-  const cleanTraces = editorTraces.filter(tr => tr && tr.signal);
-  const obj = {
-    id: editingCardId || ("c_" + Date.now()),
-    type: tp,
-    title: $("ceTitle").value.trim(),
-    unit: $("ceUnit").value.trim(),
-    span: Number($("ceSpan").value) || 6,
-    height: $("ceHeight").value || "md",
-    color: $("ceColor").value || "#3b82f6",
-    signal: $("ceSignal").value,
-    decimals: dec,
-    min: Number.isFinite(minVal) ? minVal : 0,
-    max: Number.isFinite(maxVal) ? maxVal : 1200,
-    safeMax: $("ceSafe").value.trim() === "" ? null : Number($("ceSafe").value),
-    yMode,
-    yMin: Number.isFinite(yMin) ? yMin : 0,
-    yMax: Number.isFinite(yMax) ? yMax : 100,
-    traces: cleanTraces.length ? cleanTraces : [{ signal: $("ceSignal").value || "builtin:rpm", label: signalLabel($("ceSignal").value || "builtin:rpm"), color: $("ceColor").value || "#3b82f6" }]
-  };
-  if (editingCardId) {
-    const idx = cards.findIndex(c => c.id === editingCardId);
-    if (idx >= 0) cards[idx] = obj;
+$("timeWinSec").onchange = () => {
+  const v = Number($("timeWinSec").value);
+  if (Number.isFinite(v) && v >= 0.5 && v <= 3600) {
+    timeWinSec = v;
+    localStorage.sgTimeWinSec = String(v);
+    manualZoomed = false;
+    refreshPlotsNow();
   } else {
-    cards.push(obj);
+    $("timeWinSec").value = String(timeWinSec);
   }
-  $("cardEditor").close();
-  persist();
-  renderDashboard(true);
-});
+};
+
+// ========== 3 路独立停机存盘勾 ==========
+function syncSaveChecks() {
+  $("chkSaveSg").checked = saveSg;
+  $("chkSaveDyn").checked = saveDyn;
+  $("chkSaveScope").checked = saveScope;
+}
+$("chkSaveSg").onchange = () => { saveSg = $("chkSaveSg").checked; localStorage.sgSaveSg = saveSg ? "1" : "0"; };
+$("chkSaveDyn").onchange = () => { saveDyn = $("chkSaveDyn").checked; localStorage.sgSaveDyn = saveDyn ? "1" : "0"; };
+$("chkSaveScope").onchange = () => { saveScope = $("chkSaveScope").checked; localStorage.sgSaveScope = saveScope ? "1" : "0"; sync(); };
 
 // ========== 侧栏/抽屉折叠与分割条 ==========
-on("btnToggleSidebar", () => {
-  $("leftPane").classList.toggle("collapsed");
-  requestAnimationFrame(resizeAllCharts);
-});
+on("btnToggleSidebar", () => { $("leftPane").classList.toggle("collapsed"); requestAnimationFrame(resizeAllCharts); });
 on("btnCollapseParams", () => {
   const col = $("tablePane").classList.toggle("collapsed");
   show("btnCollapseParams", col ? t("btn.expand") : t("btn.collapse"));
   requestAnimationFrame(resizeAllCharts);
 });
-
 function initSplitters() {
   const sv = $("splitV"), lp = $("leftPane");
   let dv = false;
@@ -890,197 +935,335 @@ function initSplitters() {
   });
 }
 
-// ========== 全局语言切换与设置菜单 ==========
-function applyLang(next, announce = false) {
-  lang = localStorage.sgLang = next === "en" ? "en" : "zh";
-  document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
-  document.title = t("app.title");
-  document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = t(el.dataset.i18n); });
-  document.querySelectorAll("[data-i18n-title]").forEach(el => { el.title = t(el.dataset.i18nTitle); });
-  document.querySelectorAll("[data-i18n-placeholder]").forEach(el => { el.placeholder = t(el.dataset.i18nPlaceholder); });
-  show("chkLangZh", lang === "zh" ? "✓" : "");
-  show("chkLangEn", lang === "en" ? "✓" : "");
-  show("btnCollapseParams", $("tablePane").classList.contains("collapsed") ? t("btn.expand") : t("btn.collapse"));
+// ========== 参数防呆分类与底部抽屉 ==========
+function isRecipeParam(e) {
+  const list = model?.host_lists?.recipe || [];
+  const leaf = e.block ? e.block.split("/").pop() : e.name;
+  if (list.includes(e.name) || list.includes(leaf)) return true;
+  if (/^EXP_|^cfg_(speed|repeat|stage|torque|motion|prep|timing|zero|batch)/i.test(leaf) || /^EXP_/i.test(e.name)) return true;
+  if (e.block.includes("STATE_MACHINE/")) return true;
+  return false;
+}
+function isGainParam(e) {
+  if (isRecipeParam(e)) return false;
+  const list = model?.host_lists?.gains || [];
+  const leaf = e.block ? e.block.split("/").pop() : e.name;
+  if (list.includes(leaf) || list.includes(e.name)) return true;
+  return (/pi_speed$/i.test(e.block) && ["P", "I"].includes(e.name))
+    || /ctrl_param/i.test(leaf)
+    || /^(kp_spd|ki_spd|motion_ff_enable|kd_mpcc|kq_mpcc|kff_mpcc|umax_ratio|ki_d|ki_q|ui_ratio)$/i.test(leaf);
+}
+function buildInitEntries() {
+  const rows = model?.init || [];
+  const explicit = model?.host_lists?.build || [];
+  if (explicit.length) {
+    return rows.filter(([k]) => explicit.includes(k));
+  }
+  const rx = /^(Ts_i|Ts_spd|Vdc|Rs|Ld|Lq|psif|p|G_IQ_REF|SPD_U_LIM|ID_SET|I_MAX|N_WRONG_DIR_TRIP_RPM|T_CAL|V_to_I_scale|FF_)/;
+  const filtered = rows.filter(([k]) => rx.test(k));
+  return filtered.length ? filtered : rows;
+}
 
-  const platVal = $("platformMode").value || "mock";
-  options("platformMode", [["mock", t("opt.platMock")], ["real", t("opt.platReal")]], platVal);
-  const modeVal = $("mode").value || "3";
-  options("mode", [[3, t("opt.mode3")], [0, t("opt.mode0")]], modeVal);
-  if ($("modelList").options.length) $("modelList").options[0].text = mock ? t("opt.builtinDemo") : t("opt.selectModel");
-  if ($("speed").options.length) $("speed").options[0].text = t("opt.speedNone");
-  if ($("tail").options.length) $("tail").options[0].text = t("opt.tailNone");
-  if ($("port").options.length && $("port").options[0].value === "") $("port").options[0].text = t("opt.portOff");
+async function readParams(ids) {
+  if (!ids.length) return;
+  if (!loaded) throw Error("请先连接真机并加载应用");
+  const seq = loadSeq;
+  const result = await request("get_params", { indices: ids });
+  if (seq !== loadSeq) return;
+  ids.forEach((id, i) => {
+    const arr = [result.values[i]].flat();
+    params[id] = arr;
+    if (!syncedIds.has(id)) initial[id] = arr.slice();
+    syncedIds.add(id);
+  });
+}
 
-  setPhase(currentPhase);
-  if (model && view) {
-    show("appMetaText", t("meta.summary", { sig: model.signals.length, par: model.params.length, irq: model.irq ? " · IRQ" : "" }));
-    renderTree();
-    renderRecipeTab();
-    if ($("paramBody").children.length) {
-      $("paramBody").querySelectorAll(".btn-write").forEach(b => { b.textContent = t("btn.write"); });
-      $("paramBody").querySelectorAll("tr[data-pid]").forEach(tr => {
-        const id = Number(tr.dataset.pid);
-        const st = tr.querySelector(".st-ok, .st-idle");
-        if (st) st.textContent = syncedIds.has(id) ? t("st.synced") : ((mock || loaded) ? t("st.ready") : t("st.locked"));
-      });
+async function writeParam(id, value) {
+  if (!loaded) throw Error("请先连接真机并加载应用");
+  if (pending || saving) throw Error("当前忙碌，禁止下发参数");
+  const e = model.params[id - 1];
+  if (running && !isGainParam(e)) throw Error("防呆拦截：运行中仅允许修改控制器增益，严禁修改转速配方、测速或保护参数");
+  if (running && runGainLocked) throw Error("防呆拦截：运行中调参已锁定，如需微调请先点击「运行已锁」解锁");
+  const seq = loadSeq;
+  const expected = e.rows * e.cols;
+  if (value.length !== expected || !value.every(Number.isFinite)) throw Error(`${e.name} 需要 ${expected} 个有效数字`);
+  if (!syncedIds.has(id)) await readParams([id]);
+  if (seq !== loadSeq) return;
+  const r = await request("set_param", {
+    index: id, value, block: e.block || "", name: e.name || "",
+    allow_running_gain: running && !runGainLocked && isGainParam(e)
+  });
+  if (seq !== loadSeq) return;
+  if (!r.verified) throw Error("参数写入后回读不一致");
+  params[id] = [r.value].flat();
+  syncedIds.add(id);
+  log(`${e.block || "Workspace"} / ${e.name} → [${params[id].join(", ")}]`);
+}
+
+function fmtCompact(arr) {
+  if (!arr || !arr.length) return "—";
+  if (arr.length <= 4) return arr.map(v => Number(v.toPrecision(6))).join(", ");
+  return `[${arr.slice(0, 3).map(v => Number(v.toPrecision(5))).join(", ")} … (${arr.length})]`;
+}
+
+function renderBuildCfgTable() {
+  const tbody = $("buildCfgBody");
+  tbody.replaceChildren();
+  const rows = buildInitEntries();
+  show("buildCfgCount", rows.length);
+  const q = $("paramSearch").value.trim();
+  const disabled = running || saving || !path;
+  const frag = document.createDocumentFragment();
+  for (const [k, v] of rows) {
+    if (!fuzzy(`${k} ${v}`, q)) continue;
+    const tr = make("tr", frag);
+    make("td", tr, k, "td-name");
+    make("td", tr, v, "td-def").title = v;
+    const tdEdit = make("td", tr);
+    const wrap = make("div", tdEdit, null, "val-inline");
+    const inp = make("input", wrap);
+    inp.value = v;
+    inp.disabled = disabled;
+    const tdAct = make("td", tr);
+    const btn = make("button", tdAct, t("btn.saveInit"), "btn-write warn");
+    btn.disabled = disabled;
+
+    const doSaveInit = safe(async () => {
+      if (running || saving) throw Error("运行中严禁修改底层编译配置");
+      const nextVal = inp.value.trim();
+      if (!nextVal || nextVal === v) return;
+      const updated = await invoke("update_init_var", { path, name: k, value: nextVal });
+      selectModel(updated, true);
+      log(`已写入 init.m：${k} = ${nextVal}（需重新编译并加载后生效）`);
+      const goBuild = await confirmAction(
+        lang === "en" ? "Rebuild Required (init.m Updated)" : "已写入 init.m（需重新编译并加载）",
+        lang === "en"
+          ? `${k} = ${nextVal} saved to init.m.\nCompile-time settings require Build & Load to take effect on TargetPC1.\nRun Build & Load now?`
+          : `变量 ${k} 已更新为 ${nextVal} 并写回 init.m。\n底层编译期参数必须重新「编译并加载」后才会在 Speedgoat 真机生效。\n\n是否立即执行编译并加载？`,
+        lang === "en" ? "Build & Load Now" : "立即编译并加载"
+      );
+      if (goBuild) {
+        if (!connected) {
+          log("当前未连接真机：请先点击「连接真机」，再点击顶栏「编译并加载」", true);
+        } else {
+          await work(() => doBuild(true, true));
+        }
+      }
+    });
+    inp.onkeydown = ev => { if (ev.key === "Enter") doSaveInit(); };
+    btn.onclick = doSaveInit;
+  }
+  if (!frag.childNodes.length) {
+    const tr = make("tr", frag);
+    make("td", tr, t("st.noInit"), "td-path").colSpan = 4;
+  }
+  tbody.append(frag);
+}
+
+function renderPresets() {
+  const box = $("presets"); box.replaceChildren();
+  if (!view?.presets?.length) return;
+  view.presets.forEach((p, idx) => {
+    const chip = make("span", box, null, "preset-chip");
+    const applyBtn = make("button", chip, p.name);
+    applyBtn.disabled = running || saving || !loaded;
+    applyBtn.onclick = safe(() => work(async () => {
+      if (!p.rows.length) return;
+      if (p.rows.some(r => r.name !== model.params[r.id - 1]?.name || r.block !== model.params[r.id - 1]?.block)) throw Error("预设与当前模型不匹配");
+      if (!await confirmAction(`应用预设「${p.name}」`, p.rows.map(r => `${r.name} → [${r.value.join(", ")}]`).join("\n"))) return;
+      await readParams(p.rows.map(r => r.id));
+      const applied = [];
+      try {
+        for (const r of p.rows) { const old = params[r.id]?.slice(); await writeParam(r.id, r.value); applied.push([r.id, old]); }
+        log(`已应用参数预设「${p.name}」`);
+      } catch (err) {
+        for (const [id, v] of applied.reverse()) { if (v) { try { await writeParam(id, v); } catch (_) {} } }
+        throw err;
+      } finally { renderTable(); }
+    }));
+    const delBtn = make("button", chip, "×", "del");
+    delBtn.onclick = () => { view.presets.splice(idx, 1); persist(); renderPresets(); };
+  });
+}
+
+function renderTable() {
+  $("tabGains").classList.toggle("active", tableTab === "gains");
+  $("tabRecipeOnline").classList.toggle("active", tableTab === "recipeOnline");
+  $("tabBuildCfg").classList.toggle("active", tableTab === "buildCfg");
+  $("tabAll").classList.toggle("active", tableTab === "all");
+  $("tabLog").classList.toggle("active", tableTab === "log");
+
+  const gainIds = (model.params || []).filter(e => !isRecipeParam(e) && (isGainParam(e) || view?.pins?.includes(e.id)));
+  const recipeIds = (model.params || []).filter(e => isRecipeParam(e));
+  show("gainCount", gainIds.length);
+  show("recipeOnlineCount", recipeIds.length);
+  show("buildCfgCount", buildInitEntries().length);
+  show("paramCount", model.params.length);
+
+  // 运行防误触锁按钮与横幅
+  const lockBtn = $("btnRunGainLock");
+  lockBtn.hidden = !running || (tableTab !== "gains" && tableTab !== "all");
+  lockBtn.textContent = runGainLocked ? "🔒 运行已锁" : "🔓 已解锁增益";
+  lockBtn.className = "xs-btn lock-btn " + (runGainLocked ? "locked" : "unlocked");
+
+  const banner = $("lockBanner");
+  if ((running || saving) && tableTab === "recipeOnline") {
+    banner.hidden = false;
+    banner.textContent = "🔒 运行中严禁修改目标转速与实验工况配方（如 1000→200 rpm），请先点击「安全停机」待停稳后再改。";
+  } else if ((running || saving) && tableTab === "buildCfg") {
+    banner.hidden = false;
+    banner.textContent = "🔒 运行中严禁修改 init.m 底层编译配置，请先安全停机。";
+  } else {
+    banner.hidden = true;
+  }
+
+  $("paramTable").hidden = tableTab === "buildCfg" || tableTab === "log";
+  $("buildCfgTable").hidden = tableTab !== "buildCfg";
+  $("sysLogBody").hidden = tableTab !== "log";
+  if (tableTab === "log") { renderSysLog(); return; }
+  if (tableTab === "buildCfg") { renderBuildCfgTable(); return; }
+
+  const tbody = $("paramBody"); tbody.replaceChildren();
+  const q = $("paramSearch").value.trim();
+  const frag = document.createDocumentFragment();
+  let count = 0;
+
+  const sourceList = tableTab === "gains" ? gainIds : tableTab === "recipeOnline" ? recipeIds : model.params;
+
+  for (const e of sourceList) {
+    if (tableTab === "all" && selectedPrefix && !q) {
+      if (selectedPrefix === "__workspace__") { if (e.block) continue; }
+      else if (!e.block.startsWith(selectedPrefix + "/") && e.block !== selectedPrefix) continue;
+    }
+    if (!fuzzy(`${e.id} ${e.block} ${e.name} ${e.kind} ${e.symbol}`, q)) continue;
+    if (++count > 200 && !q) break;
+
+    const isGain = isGainParam(e);
+    const lockedByRun = running && (!isGain || runGainLocked);
+    const canWrite = loaded && !saving && !pending && !lockedByRun;
+
+    const tr = make("tr", frag);
+    tr.dataset.pid = String(e.id);
+    const tdStar = make("td", tr, null, "col-star");
+    const pin = view?.pins?.includes(e.id);
+    const star = make("button", tdStar, pin ? "★" : "☆", "star" + (pin ? " pinned" : ""));
+    star.onclick = () => {
+      view.pins = pin ? view.pins.filter(i => i !== e.id) : [...view.pins, e.id];
+      persist(); renderTable();
+    };
+    make("td", tr, e.block || "Workspace (init.m)", "td-path").title = e.block || "Workspace";
+    make("td", tr, e.name, "td-name").title = e.name;
+    make("td", tr, `${e.rows}×${e.cols}`, "td-dim");
+    make("td", tr, fmtCompact(e.default_val), "td-def").title = e.default_val?.join(", ") || "";
+
+    const tdVal = make("td", tr);
+    const wrap = make("div", tdVal, null, "val-inline");
+    const total = e.rows * e.cols;
+    const curVals = params[e.id] || [];
+    let getVals;
+    const tdAct = make("td", tr);
+    const stText = lockedByRun ? t("st.runLocked") : syncedIds.has(e.id) ? t("st.synced") : (loaded ? t("st.ready") : t("st.locked"));
+    const stCls = lockedByRun ? "st-lock" : syncedIds.has(e.id) ? "st-ok" : "st-idle";
+    const stSpan = make("span", tdAct, stText, stCls);
+
+    const doCommit = safe(async () => {
+      const vals = getVals();
+      if (vals.length !== total || !vals.every(Number.isFinite)) throw Error(`${e.name} 需要填全 ${total} 个有效数字`);
+      await writeParam(e.id, vals);
+      stSpan.textContent = t("st.synced"); stSpan.className = "st-ok";
+    });
+
+    if (total > 1 && total <= 12) {
+      const vg = make("div", wrap, null, "vec-inline");
+      const cells = [];
+      for (let i = 0; i < total; i++) {
+        const cell = make("div", vg, null, "vec-cell");
+        make("span", cell, `[${i + 1}]`);
+        const inp = make("input", cell);
+        inp.value = curVals[i] != null ? String(curVals[i]) : "";
+        inp.disabled = !canWrite;
+        inp.onkeydown = ev => { if (ev.key === "Enter") doCommit(); };
+        cells.push(inp);
+      }
+      getVals = () => cells.map(c => { const v = c.value.trim(); return v === "" ? NaN : Number(v); });
     } else {
-      renderTable();
+      const inp = make("input", wrap);
+      inp.value = curVals.join(" ");
+      inp.placeholder = total === 1 ? "数值" : "空格分隔";
+      inp.disabled = !canWrite;
+      inp.onkeydown = ev => { if (ev.key === "Enter") doCommit(); };
+      getVals = () => inp.value.trim().split(/[\s,，;]+/).filter(Boolean).map(Number);
     }
-    renderDashboard(true);
+    const wBtn = make("button", wrap, t("btn.write"), "btn-write");
+    wBtn.disabled = !canWrite;
+    wBtn.onclick = doCommit;
   }
-  updateTrigHint();
-  updateMeasureText();
-  sync();
-  if (announce) log(t("log.langSwitched"));
+  if (!frag.childNodes.length) {
+    const tr = make("tr", frag);
+    make("td", tr, t("st.noParam"), "td-path").colSpan = 7;
+  }
+  tbody.append(frag);
 }
 
-$("settingsBtn").onclick = ev => {
-  ev.stopPropagation();
-  $("buildMenu").hidden = $("stopMenu").hidden = $("cardCtxMenu").hidden = true;
-  $("settingsMenu").hidden = !$("settingsMenu").hidden;
-};
-on("menuLangZh", () => { $("settingsMenu").hidden = true; applyLang("zh", true); });
-on("menuLangEn", () => { $("settingsMenu").hidden = true; applyLang("en", true); });
-on("menuThemeDark", () => { $("settingsMenu").hidden = true; applyTheme("dark"); });
-on("menuThemeLight", () => { $("settingsMenu").hidden = true; applyTheme("light"); });
-on("menuResetLayout", () => {
-  $("settingsMenu").hidden = true;
-  cards = defaultCardsForModel(model);
-  persist(); renderDashboard(false);
-  log(t("log.layoutReset"));
+on("tabGains", () => { tableTab = "gains"; renderTable(); });
+on("tabRecipeOnline", () => { tableTab = "recipeOnline"; renderTable(); });
+on("tabBuildCfg", () => { tableTab = "buildCfg"; renderTable(); });
+on("tabAll", () => { tableTab = "all"; renderTable(); });
+on("tabLog", () => { tableTab = "log"; renderTable(); });
+on("btnRunGainLock", () => {
+  runGainLocked = !runGainLocked;
+  renderTable();
+  log(runGainLocked ? "已重新锁定运行中调参" : "已解锁运行中控制器增益微调（转速工况配方仍保持死锁）");
 });
-on("menuDaq", async () => { $("settingsMenu").hidden = true; await openDevices(); });
-on("menuOpenRun", async () => { $("settingsMenu").hidden = true; const d = await pickDir(); if (d) await playback(d); });
-on("menuFolder", async () => { $("settingsMenu").hidden = true; const d = await pickDir(); if (d) { folder = localStorage.folder = d; log((lang === "zh" ? "归档根目录 · " : "Archive Dir · ") + d); } });
-on("menuUpdate", () => { $("settingsMenu").hidden = true; return checkUpdate(false); });
-
-// ========== 状态同步与持久化 ==========
-function sync() {
-  const busy = running || saving || pending;
-  for (const k of ["open", "modelList", "platformMode", "speed", "tail", "install", "replay", "retry", "menuDaq", "menuOpenRun", "menuFolder", "menuUpdate"]) {
-    if ($(k)) $(k).disabled = busy;
-  }
-  $("connect").disabled = pending || mock || running || saving;
-  show("connectLabel", connected ? t("btn.disconnect") : t("btn.connect"));
-  $("build").disabled = $("buildMore").disabled = busy || mock || !path || !connected;
-  $("start").disabled = busy || (!mock && !loaded);
-  $("stop").disabled = (!running && (!connected || mock)) || saving || stopBusy;
-  $("stopMore").disabled = $("stop").disabled;
-  if ($("buildMore").disabled) $("buildMenu").hidden = true;
-  if ($("stopMore").disabled) $("stopMenu").hidden = true;
-  $("readPinned").hidden = mock || !loaded;
-
-  $("stop").classList.toggle("armed", armedStop && running);
-  show("stopLabel", armedStop && running ? t("btn.waitStop") : t("btn.stop"));
-  $("armBadge").hidden = !(armedStop && running);
-  $("menuCancelArm").hidden = !armedStop;
-  $("lamp").className = "led" + (running ? " on" : "");
-
-  const online = mock || connected;
-  $("connDot").className = "led" + (online ? " on" : "");
-  show("connText", mock ? t("conn.simReady") : (loaded ? t("conn.loaded") : connected ? t("conn.online") : t("conn.offline")));
-  show("modelTag", mock ? (path ? t("tag.slxSim") : t("tag.sim")) : (loaded ? t("tag.loaded") : connected ? t("tag.online") : t("tag.offline")));
-  show("dyn", mock ? t("dyn.sim") : (port || t("dyn.off")));
-  show("rtm", mock ? t("rtm.sim") : (scope ? `CH${scopeChannels.join("/")}` : t("rtm.off")));
-  show("slrt", mock ? t("slrt.sim") : (connected ? "R2019a" : t("slrt.offline")));
-  show("sbModel", model.name);
-  $("ledTarget").className = "led" + (online ? " on" : "");
-  $("ledDyn").className = "led" + (mock || port ? " on" : "");
-  $("ledRtm").className = "led" + (mock || scope ? " on" : "");
-}
-
-async function work(fn) {
-  if (pending) return;
-  pending = true; sync();
-  try { return await fn(); } finally { pending = false; sync(); }
-}
-function persist() {
-  if (key && view) {
-    view.cards = cards;
-    localStorage.setItem(key, JSON.stringify(view));
-  }
-}
-function fuzzy(s, q) {
-  if (!q) return true;
-  s = s.toLowerCase(); let j = 0;
-  for (const c of q.toLowerCase().replace(/\s/g, "")) { j = s.indexOf(c, j) + 1; if (!j) return false; }
-  return true;
-}
-
-// ========== 模型选择与参数初值 ==========
-function selectModel(m) {
-  model = m;
-  key = "sgbench_v5:" + (path || "builtin_demo");
-  selectedPrefix = "";
-  const defaults = m.params
-    .filter(e =>
-      (/^HOST_TEST_BENCH\/demo_/i.test(e.block))
-      || (/pi_speed$/i.test(e.block) && ["P", "I"].includes(e.name))
-      || (/CURRENT_LOOP\/ctrl_param$/i.test(e.block))
-      || /ctrl_param_(reso|int|test)$/i.test(e.block)
-      || /motor_param$/i.test(e.block)
-    )
-    .map(e => e.id);
-  const speedSig = m.signals.find(s => s.block.endsWith("FAST_TELEMETRY/n_meas"))
-    || m.signals.find(s => s.block.endsWith("/n_meas") || s.name === "n_meas");
-
-  const saved = safeJsonParse(localStorage.getItem(key), null);
-  view = saved && typeof saved === "object" ? saved : {
-    pins: defaults, speed: speedSig?.block || "", tail: "", presets: [], cards: null
-  };
-  if (!Array.isArray(view.pins)) view.pins = defaults;
-  if (!Array.isArray(view.presets)) view.presets = [];
-  view.pins = view.pins.filter(id => model.params[id - 1]);
-  const validCards = Array.isArray(view.cards)
-    ? view.cards.filter(c => c && typeof c === "object" && ["gauge", "stat", "plot"].includes(c.type) && typeof c.id === "string").map(c => ({
-        ...c,
-        decimals: Math.max(0, Math.min(4, Number.isFinite(c.decimals) ? c.decimals : (c.type === "gauge" ? 1 : 2))),
-        traces: Array.isArray(c.traces) ? c.traces.filter(tr => tr && typeof tr === "object" && typeof tr.signal === "string") : c.traces
-      }))
-    : [];
-  cards = validCards.length ? validCards : defaultCardsForModel(m);
-  runSignalPaths = null;
-
-  const scalarSignals = m.signals.filter(e => e.rows * e.cols === 1);
-  const speedPaths = scalarSignals
-    .filter(e => {
-      const leaf = (e.block.split("/").pop() || e.name || "").toLowerCase();
-      return /^(n_meas|speed_meas|rpm_meas|n_fb|speed_fb|speed_rpm|n_act|omega_rpm)$/.test(leaf);
-    })
-    .map(e => [e.block, e.block.split("/").pop() + " · " + e.id]);
-  const tailPaths = scalarSignals.map(e => [e.block, e.block.split("/").pop() + " · " + e.id]);
-  if (view.speed && !speedPaths.some(([p]) => p === view.speed)) view.speed = speedSig?.block || "";
-  options("speed", [["", t("opt.speedNone")], ...speedPaths], view.speed);
-  options("tail", [["", t("opt.tailNone")], ...tailPaths], view.tail);
-  for (const k of ["speed", "tail"]) {
-    $(k).title = $(k).value;
-    $(k).onchange = () => { view[k] = $(k).title = $(k).value; persist(); };
-  }
-
-  params = {}; initial = {}; syncedIds = new Set();
-  for (const p of m.params) {
-    if (p.default_val && p.default_val.length === p.rows * p.cols) {
-      params[p.id] = p.default_val.slice();
-      initial[p.id] = p.default_val.slice();
-    } else if (mock) {
-      params[p.id] = new Array(p.rows * p.cols).fill(0);
-      initial[p.id] = params[p.id].slice();
+$("paramSearch").oninput = renderTable;
+on("readPinned", () => work(async () => {
+  const ids = (model.params || []).filter(e => isGainParam(e) || isRecipeParam(e) || view.pins.includes(e.id)).map(e => e.id);
+  await readParams(ids);
+  renderTable();
+  log(`已从目标机回读 ${ids.length} 项在线参数`);
+}));
+on("snapshot", async () => {
+  const ids = (model.params || []).filter(e => !isRecipeParam(e) && (isGainParam(e) || view.pins.includes(e.id))).map(e => e.id);
+  if (!ids.length) throw Error("暂无可保存的控制器调参项");
+  $("presetName").value = ""; $("presetDialog").showModal(); $("presetName").focus();
+});
+on("savePresetOk", () => {
+  const name = $("presetName").value.trim();
+  if (!name) return;
+  const ids = (model.params || []).filter(e => !isRecipeParam(e) && (isGainParam(e) || view.pins.includes(e.id))).map(e => e.id);
+  const rows = ids.filter(id => params[id]?.length).map(id => {
+    const e = model.params[id - 1];
+    return { id, block: e.block, name: e.name, value: params[id].slice() };
+  });
+  if (!rows.length) throw Error("当前参数暂无有效值");
+  view.presets.push({ name, rows });
+  persist(); renderPresets(); $("presetDialog").close();
+  log(`已保存参数预设「${name}」（${rows.length} 项）`);
+});
+on("reset", () => work(async () => {
+  if (running) throw Error("运行中禁止一键恢复初值，请先安全停机");
+  const ids = (model.params || []).filter(e => !isRecipeParam(e) && (isGainParam(e) || view.pins.includes(e.id))).map(e => e.id);
+  for (const id of ids) {
+    if (initial[id]?.length) {
+      if (loaded) await writeParam(id, initial[id]);
+      else params[id] = initial[id].slice();
     }
   }
+  renderTable(); log("已恢复控制器参数初值");
+}));
 
-  show("appMetaText", t("meta.summary", { sig: m.signals.length, par: m.params.length, irq: m.irq ? " · IRQ" : "" }));
-  show("sigCount", m.signals.length);
-  show("paramCount", m.params.length);
-  show("pinCount", view.pins.length);
-  renderTree(); renderPresets(); renderTable(); renderRecipeTab(); sync();
-  renderDashboard(false);
+// ========== 左侧变量浏览器 + 仅 CONTROL 筛选 + 拖拽信号到画面 ==========
+function hasControlLayer() {
+  return (model?.params || []).some(p => p.block.startsWith("CONTROL/"))
+    || (model?.signals || []).some(s => s.block.startsWith("CONTROL/"));
 }
-
-// ========== 左侧变量浏览器 + 指针拖拽信号到任意卡片 ==========
 function buildSubsystemTree() {
-  const root = { name: t("st.allSubsystems"), prefix: "", count: model.params.length, children: new Map() };
+  const root = { name: t("st.allSubsystems"), prefix: "", count: 0, children: new Map() };
+  const filterCtrl = controlOnlyFilter && hasControlLayer();
   let wsCount = 0;
   for (const p of model.params) {
+    if (filterCtrl && p.block && !p.block.startsWith("CONTROL/")) continue;
+    root.count++;
     if (!p.block) { wsCount++; continue; }
     const parts = p.block.split("/");
     const dirs = parts.length > 1 ? parts.slice(0, -1) : parts;
@@ -1099,13 +1282,20 @@ function buildSubsystemTree() {
 function renderTree() {
   $("expTree").classList.toggle("active", expTab === "tree");
   $("expSignals").classList.toggle("active", expTab === "signals");
+  const hasCtrl = hasControlLayer();
+  $("btnLayerFilter").hidden = !hasCtrl;
+  $("btnLayerFilter").classList.toggle("active", controlOnlyFilter);
+  $("btnLayerFilter").textContent = controlOnlyFilter ? "仅 CONTROL" : "全部层级";
+
   const body = $("treeBody"); body.replaceChildren();
   const q = $("treeSearch").value.trim();
 
   if (expTab === "signals") {
     const frag = document.createDocumentFragment();
     let shown = 0;
-    for (const s of model.signals) {
+    const sorted = [...(model.signals || [])].sort((a, b) => Number(b.test_point) - Number(a.test_point));
+    for (const s of sorted) {
+      if (hasCtrl && controlOnlyFilter && !q && !s.block.startsWith("CONTROL/")) continue;
       if (!fuzzy(`${s.id} ${s.block} ${s.name}`, q)) continue;
       if (++shown > 250 && !q) break;
       const row = make("div", frag, null, "sig-row");
@@ -1114,7 +1304,9 @@ function renderTree() {
         startPointerSignalDrag(s, ev);
       };
       const meta = make("div", row, null, "sig-meta");
-      make("div", meta, s.name || s.block.split("/").pop(), "sig-name");
+      const nameDiv = make("div", meta, null, "sig-name");
+      nameDiv.append(bioDisplayName(s));
+      if (s.test_point) make("span", nameDiv, "TP", "tp-badge");
       make("div", meta, `${s.block} (${s.rows}×${s.cols})`, "sig-path").title = s.block;
     }
     if (!frag.childNodes.length) make("div", frag, t("st.noSignal"), "tree-node");
@@ -1143,7 +1335,7 @@ function renderTree() {
     make("span", row, String(node.count), "tree-cnt");
     row.onclick = () => {
       selectedPrefix = node.prefix;
-      if (node.prefix && tableTab === "pinned") tableTab = "all";
+      if (node.prefix) tableTab = "all";
       renderTree(); renderTable();
     };
     if (hasKids && open) for (const child of node.children.values()) addNode(child, depth + 1);
@@ -1153,9 +1345,9 @@ function renderTree() {
 }
 on("expTree", () => { expTab = "tree"; renderTree(); });
 on("expSignals", () => { expTab = "signals"; renderTree(); });
+on("btnLayerFilter", () => { controlOnlyFilter = !controlOnlyFilter; renderTree(); });
 $("treeSearch").oninput = renderTree;
 
-// 指针式内部拖拽信号到任意卡片（与 Windows 原生 .slx 文件拖放零冲突）
 let dragSig = null, dragGhost = null, dragMoved = false, dragStartX = 0, dragStartY = 0;
 function startPointerSignalDrag(s, ev) {
   dragSig = s; dragMoved = false; dragStartX = ev.clientX; dragStartY = ev.clientY;
@@ -1164,298 +1356,126 @@ window.addEventListener("mousemove", ev => {
   if (!dragSig) return;
   if (!dragMoved && Math.hypot(ev.clientX - dragStartX, ev.clientY - dragStartY) < 6) return;
   dragMoved = true;
-  if (!dragGhost) dragGhost = make("div", document.body, `+ ${dragSig.name || dragSig.block.split("/").pop()}`, "drag-ghost");
+  if (!dragGhost) dragGhost = make("div", document.body, `+ ${bioDisplayName(dragSig)}`, "drag-ghost");
   dragGhost.style.left = (ev.clientX + 12) + "px";
   dragGhost.style.top = (ev.clientY + 12) + "px";
-  const hit = document.elementFromPoint(ev.clientX, ev.clientY)?.closest(".w-card");
-  document.querySelectorAll(".w-card").forEach(el => el.classList.toggle("drop-target", el === hit));
+  const hit = document.elementFromPoint(ev.clientX, ev.clientY)?.closest(".cctv-pane");
+  document.querySelectorAll(".cctv-pane").forEach(el => el.classList.toggle("drop-target", el === hit));
 });
 window.addEventListener("mouseup", ev => {
   if (!dragSig) return;
   const s = dragSig, moved = dragMoved;
   dragSig = null; dragMoved = false;
   dragGhost?.remove(); dragGhost = null;
-  document.querySelectorAll(".w-card").forEach(el => el.classList.remove("drop-target"));
+  document.querySelectorAll(".cctv-pane").forEach(el => el.classList.remove("drop-target"));
   if (!moved || running || saving) return;
+  const hitEl = document.elementFromPoint(ev.clientX, ev.clientY)?.closest(".cctv-pane");
+  if (!hitEl) return;
+  const pane = panes.find(p => p.id === hitEl.dataset.paneId);
+  if (!pane) return;
   const sigKey = "bio:" + s.block;
-  const shortName = s.name || s.block.split("/").pop();
-  const hitCardEl = document.elementFromPoint(ev.clientX, ev.clientY)?.closest(".w-card");
-  if (hitCardEl) {
-    const card = cards.find(c => c.id === hitCardEl.dataset.cardId);
-    if (!card) return;
-    if (card.type === "plot") {
-      card.traces = card.traces || [];
-      if (!card.traces.some(tr => tr.signal === sigKey)) {
-        card.traces.push({ signal: sigKey, label: shortName, color: sdiColors[card.traces.length % sdiColors.length] });
-      }
-      log(lang === "en" ? `Added trace ${shortName} to ${cardTitle(card)}` : `已将子波形 ${shortName} 叠加至「${cardTitle(card)}」`);
-    } else {
-      card.signal = sigKey;
-      card.title = shortName;
-      delete card.titleKey;
-      log(lang === "en" ? `Bound ${cardTitle(card)} to ${shortName}` : `已将卡片绑定为信号 ${shortName}`);
-    }
-    persist(); renderDashboard(true);
-  } else if (document.elementFromPoint(ev.clientX, ev.clientY)?.closest("#cardCanvas")) {
-    cards.push({
-      id: "c_" + Date.now(), type: "plot", title: shortName, unit: "", color: sdiColors[cards.length % sdiColors.length],
-      span: 6, height: "md", yMode: "auto",
-      traces: [{ signal: sigKey, label: shortName, color: sdiColors[cards.length % sdiColors.length] }]
-    });
-    persist(); renderDashboard(true);
-    log(lang === "en" ? `Created new plot card for ${shortName}` : `已为 ${shortName} 新建波形卡片`);
+  if (pane.preset === "stat") {
+    pane.statSignal = sigKey;
+  } else {
+    pane.preset = "custom";
+    pane.customSignals = pane.customSignals || [];
+    if (!pane.customSignals.includes(sigKey)) pane.customSignals.push(sigKey);
   }
+  persist();
+  renderDashboard(true);
+  log(`已将观测信号 ${bioDisplayName(s)} 添加至画面`);
 });
 
-// ========== 底部参数标定表格 ==========
-function paramRole(e) {
-  if (/pi_speed$/i.test(e.block) && e.name === "P") return { role: "pi_p", base: e.default_val?.[0] || 1.8 };
-  if (/pi_speed$/i.test(e.block) && e.name === "I") return { role: "pi_i", base: e.default_val?.[0] || 5.0 };
-  return { role: "", base: 1.0 };
-}
-
-async function readParams(ids) {
-  if (!ids.length || mock) return;
-  if (!loaded) throw Error("请先连接并加载应用");
-  const seq = loadSeq;
-  const result = await request("get_params", { indices: ids });
-  if (seq !== loadSeq) return;
-  ids.forEach((id, i) => {
-    const arr = [result.values[i]].flat();
-    params[id] = arr;
-    if (!syncedIds.has(id)) initial[id] = arr.slice();
-    syncedIds.add(id);
-  });
-}
-
-async function writeParam(id, value) {
-  if (!mock && !loaded) throw Error("真机模式请先加载应用");
-  const seq = loadSeq;
-  const e = model.params[id - 1];
-  const expected = e.rows * e.cols;
-  if (value.length !== expected || !value.every(Number.isFinite)) throw Error(`${e.name} 需要 ${expected} 个有效数字`);
-  if (!mock && !syncedIds.has(id)) await readParams([id]);
-  if (seq !== loadSeq) return;
-  const meta = paramRole(e);
-  const r = await request("set_param", { mock, index: id, value, role: meta.role, base: meta.base });
-  if (seq !== loadSeq) return;
-  if (!r.verified) throw Error("参数写入后回读不一致");
-  params[id] = [r.value].flat();
-  syncedIds.add(id);
-  log(`${e.block || "Workspace"} / ${e.name} → [${params[id].join(", ")}]`);
-}
-
-function fmtCompact(arr) {
-  if (!arr || !arr.length) return "—";
-  if (arr.length <= 4) return arr.map(v => Number(v.toPrecision(6))).join(", ");
-  return `[${arr.slice(0, 3).map(v => Number(v.toPrecision(5))).join(", ")} … (${arr.length})]`;
-}
-
-function renderRecipeTab() {
-  const box = $("recipeBody"); box.replaceChildren();
-  const rows = model.init || [];
-  if (!rows.length) { make("div", box, t("st.noRecipe"), "td-path"); return; }
-  for (const [k, v] of rows) {
-    const item = make("div", box, null, "recipe-item");
-    make("span", item, k); make("span", item, v).title = v;
+// ========== 模型加载、连接真机与上电防呆检查 ==========
+function persist() {
+  if (key && view) {
+    view.panes = panes;
+    localStorage.setItem(key, JSON.stringify(view));
   }
 }
-
-function renderPresets() {
-  const box = $("presets"); box.replaceChildren();
-  if (!view?.presets?.length) return;
-  view.presets.forEach((p, idx) => {
-    const chip = make("span", box, null, "preset-chip");
-    const applyBtn = make("button", chip, p.name);
-    applyBtn.onclick = safe(() => work(async () => {
-      if (!p.rows.length) return;
-      if (p.rows.some(r => r.name !== model.params[r.id - 1]?.name || r.block !== model.params[r.id - 1]?.block)) throw Error("预设与当前模型不匹配");
-      if (!mock) {
-        if (!await confirmAction(`Apply Preset「${p.name}」`, p.rows.map(r => `${r.name} → [${r.value.join(", ")}]`).join("\n"))) return;
-        await readParams(p.rows.map(r => r.id));
-      }
-      const applied = [];
-      try {
-        for (const r of p.rows) { const old = params[r.id]?.slice(); await writeParam(r.id, r.value); applied.push([r.id, old]); }
-        log(`已应用参数预设「${p.name}」`);
-      } catch (err) {
-        for (const [id, v] of applied.reverse()) { if (v) { try { await writeParam(id, v); } catch (_) {} } }
-        throw err;
-      } finally { renderTable(); }
-    }));
-    const delBtn = make("button", chip, "×", "del");
-    delBtn.onclick = () => { view.presets.splice(idx, 1); persist(); renderPresets(); };
-  });
+function fuzzy(s, q) {
+  if (!q) return true;
+  s = s.toLowerCase(); let j = 0;
+  for (const c of q.toLowerCase().replace(/\s/g, "")) { j = s.indexOf(c, j) + 1; if (!j) return false; }
+  return true;
 }
 
-function renderTable() {
-  $("tabPinned").classList.toggle("active", tableTab === "pinned");
-  $("tabAll").classList.toggle("active", tableTab === "all");
-  $("tabRecipe").classList.toggle("active", tableTab === "recipe");
-  $("tabLog").classList.toggle("active", tableTab === "log");
-  show("pinCount", view ? view.pins.length : 0);
+function selectModel(m, keepPanes = false) {
+  model = m;
+  key = "sgbench_v6:" + (path || "empty");
+  selectedPrefix = "";
+  const defaultPins = m.params.filter(isGainParam).map(e => e.id);
+  const speedSig = m.signals.find(s => s.block.endsWith("TELEMETRY_UNPACK/n_meas") || s.block.endsWith("FAST_TELEMETRY/n_meas"))
+    || m.signals.find(s => s.block.endsWith("/n_meas") || s.name === "n_meas");
 
-  $("paramTable").hidden = tableTab === "recipe" || tableTab === "log";
-  $("recipeBody").hidden = tableTab !== "recipe";
-  $("sysLogBody").hidden = tableTab !== "log";
-  if (tableTab === "log") { renderSysLog(); return; }
-  if (tableTab === "recipe") return;
+  const saved = safeJsonParse(localStorage.getItem(key), null);
+  view = saved && typeof saved === "object" ? saved : {
+    pins: defaultPins, speed: speedSig?.block || "", tail: "", presets: [], panes: null
+  };
+  if (!Array.isArray(view.pins) || !view.pins.length) view.pins = defaultPins;
+  if (!Array.isArray(view.presets)) view.presets = [];
+  view.pins = view.pins.filter(id => model.params[id - 1]);
 
-  const tbody = $("paramBody"); tbody.replaceChildren();
-  const q = $("paramSearch").value.trim();
-  const canWrite = mock || loaded;
-  const frag = document.createDocumentFragment();
-  let count = 0;
-
-  for (const e of model.params) {
-    if (tableTab === "pinned" && !q && !view.pins.includes(e.id)) continue;
-    if (selectedPrefix && !q) {
-      if (selectedPrefix === "__workspace__") { if (e.block) continue; }
-      else if (!e.block.startsWith(selectedPrefix + "/") && e.block !== selectedPrefix) continue;
-    }
-    if (!fuzzy(`${e.id} ${e.block} ${e.name} ${e.kind} ${e.symbol}`, q)) continue;
-    if (++count > 200 && !q) break;
-
-    const tr = make("tr", frag);
-    tr.dataset.pid = String(e.id);
-    const tdStar = make("td", tr, null, "col-star");
-    const pin = view.pins.includes(e.id);
-    const star = make("button", tdStar, pin ? "★" : "☆", "star" + (pin ? " pinned" : ""));
-    star.onclick = () => { view.pins = pin ? view.pins.filter(i => i !== e.id) : [...view.pins, e.id]; persist(); renderTable(); };
-    make("td", tr, e.block || "Workspace (init.m)", "td-path").title = e.block || "Workspace";
-    make("td", tr, e.name, "td-name").title = e.name;
-    make("td", tr, `${e.rows}×${e.cols}`, "td-dim");
-    make("td", tr, fmtCompact(e.default_val), "td-def").title = e.default_val?.join(", ") || "";
-
-    const tdVal = make("td", tr);
-    const wrap = make("div", tdVal, null, "val-inline");
-    const total = e.rows * e.cols;
-    const curVals = params[e.id] || [];
-    let getVals;
-    const tdAct = make("td", tr);
-    const stSpan = make("span", tdAct, syncedIds.has(e.id) ? t("st.synced") : (canWrite ? t("st.ready") : t("st.locked")), syncedIds.has(e.id) ? "st-ok" : "st-idle");
-
-    const doCommit = safe(async () => {
-      const vals = getVals();
-      if (vals.length !== total || !vals.every(Number.isFinite)) throw Error(`${e.name} 需要填全 ${total} 个有效数字`);
-      await writeParam(e.id, vals);
-      stSpan.textContent = t("st.synced"); stSpan.className = "st-ok";
-    });
-
-    if (total > 1 && total <= 12) {
-      const vg = make("div", wrap, null, "vec-inline");
-      const cells = [];
-      for (let i = 0; i < total; i++) {
-        const cell = make("div", vg, null, "vec-cell");
-        make("span", cell, `[${i + 1}]`);
-        const inp = make("input", cell);
-        inp.value = curVals[i] != null ? String(curVals[i]) : "";
-        inp.disabled = !canWrite;
-        inp.onpaste = ev => {
-          const parts = (ev.clipboardData || window.clipboardData).getData("text").trim().split(/[\s,，;]+/).filter(Boolean);
-          if (parts.length > 1) {
-            ev.preventDefault();
-            if (i + parts.length > cells.length) { log(`粘贴长度(${parts.length})超出剩余格数`, true); return; }
-            parts.forEach((v, k) => { cells[i + k].value = v; });
-          }
-        };
-        inp.onkeydown = ev => { if (ev.key === "Enter") doCommit(); };
-        cells.push(inp);
-      }
-      getVals = () => cells.map(c => { const v = c.value.trim(); return v === "" ? NaN : Number(v); });
-    } else {
-      const inp = make("input", wrap);
-      inp.value = curVals.join(" ");
-      inp.placeholder = total === 1 ? (lang === "en" ? "Value" : "数值") : (lang === "en" ? "Space-separated" : "空格分隔");
-      inp.disabled = !canWrite;
-      inp.onkeydown = ev => { if (ev.key === "Enter") doCommit(); };
-      getVals = () => inp.value.trim().split(/[\s,，;]+/).filter(Boolean).map(Number);
-    }
-    const wBtn = make("button", wrap, t("btn.write"), "btn-write");
-    wBtn.disabled = !canWrite; wBtn.onclick = doCommit;
+  if (!keepPanes) {
+    const validPanes = Array.isArray(view.panes) && view.panes.length === 9 ? view.panes : null;
+    panes = validPanes || defaultPanesForModel();
   }
-  if (!frag.childNodes.length) {
-    const tr = make("tr", frag);
-    make("td", tr, t("st.noParam"), "td-path").colSpan = 7;
-  }
-  tbody.append(frag);
-}
+  runSignalPaths = null;
 
-on("tabPinned", () => { tableTab = "pinned"; renderTable(); });
-on("tabAll", () => { tableTab = "all"; renderTable(); });
-on("tabRecipe", () => { tableTab = "recipe"; renderTable(); });
-on("tabLog", () => { tableTab = "log"; renderTable(); });
-$("paramSearch").oninput = renderTable;
-on("readPinned", () => work(async () => { await readParams(view.pins); renderTable(); log("已从目标机回读常用参数"); }));
-on("snapshot", async () => {
-  if (!view.pins.length) throw Error("请先星标至少一个常用参数");
-  $("presetName").value = ""; $("presetDialog").showModal(); $("presetName").focus();
-});
-on("savePresetOk", () => {
-  const name = $("presetName").value.trim();
-  if (!name) return;
-  const rows = view.pins.filter(id => params[id]?.length).map(id => {
-    const e = model.params[id - 1];
-    return { id, block: e.block, name: e.name, value: params[id].slice() };
-  });
-  if (!rows.length) throw Error("当前常用参数暂无有效值");
-  view.presets.push({ name, rows });
-  persist(); renderPresets(); $("presetDialog").close();
-  log(`已保存参数预设「${name}」（${rows.length} 项）`);
-});
-on("reset", () => work(async () => {
-  for (const id of view.pins) {
-    if (initial[id]?.length) {
-      if (mock || loaded) await writeParam(id, initial[id]);
-      else params[id] = initial[id].slice();
+  const scalarSignals = m.signals.filter(e => e.rows * e.cols === 1);
+  const speedPaths = scalarSignals
+    .filter(e => /^(n_meas|speed_meas|rpm_meas|n_fb|speed_fb|speed_rpm|n_act|omega_rpm)$/i.test(e.block.split("/").pop() || e.name || ""))
+    .map(e => [e.block, e.block.split("/").pop() + " · " + e.id]);
+  const tailPaths = scalarSignals.map(e => [e.block, bioDisplayName(e) + " · " + e.id]);
+  if (view.speed && !speedPaths.some(([p]) => p === view.speed)) view.speed = speedSig?.block || "";
+  options("speed", [["", t("opt.speedNone")], ...speedPaths], view.speed);
+  options("tail", [["", t("opt.tailNone")], ...tailPaths], view.tail);
+  for (const k of ["speed", "tail"]) {
+    $(k).title = $(k).value;
+    $(k).onchange = () => { view[k] = $(k).title = $(k).value; persist(); };
+  }
+
+  params = {}; initial = {}; syncedIds = new Set();
+  for (const p of m.params) {
+    if (p.default_val && p.default_val.length === p.rows * p.cols) {
+      params[p.id] = p.default_val.slice();
+      initial[p.id] = p.default_val.slice();
     }
   }
-  renderTable(); log("已恢复常用参数初值");
-}));
 
-// ========== 模型切换、Platform 切换与拖放 ==========
-function emptyModel(name = "请选择或拖入 .slx 模型") { return { name, signals: [], params: [], irq: false, init: [] }; }
+  show("appMetaText", t("meta.summary", { sig: m.signals.length, par: m.params.length, irq: m.irq ? " · IRQ" : "" }));
+  show("sigCount", m.signals.length);
+  renderTree(); renderPresets(); renderTable(); sync();
+  renderDashboard(keepPanes);
+}
 
 async function openModelPath(file) {
   const seq = ++loadSeq;
-  if (!file) { path = ""; loaded = false; selectModel(mock ? demo : emptyModel()); data = mock ? preview : []; renderDashboard(false); return; }
-  let meta;
+  if (!file) { path = ""; loaded = false; selectModel(emptyModel()); return; }
   try {
-    meta = await invoke("inspect", { path: file });
+    const meta = await invoke("inspect", { path: file });
     if (seq !== loadSeq) return;
-    path = file; loaded = false;
-    const filled = meta.params.filter(p => p.default_val?.length).length;
-    log(lang === "en"
-      ? `Loaded ${meta.name}: ${meta.signals.length} signals / ${meta.params.length} params (${filled} defaults extracted)`
-      : `已加载 ${meta.name}：${meta.signals.length} 信号 / ${meta.params.length} 参数（提取 ${filled} 项真实初值）`);
+    path = file;
+    loaded = connected && targetAppName === meta.name;
+    const tpCount = meta.signals.filter(s => s.test_point).length;
+    log(`已加载 ${meta.name}：${meta.signals.length} 信号（${tpCount} TestPoint）/ ${meta.params.length} 参数${meta.needs_rebuild ? " · 检测到未编译改动" : " · .mldatx 已最新"}`);
+    selectModel(meta);
   } catch (e) {
     if (seq !== loadSeq) return;
-    path = file; loaded = false; meta = emptyModel(file.split("\\").pop());
-    log("尚未检测到 bio/pt 编译表（需在真机模式编译）· " + e, true);
+    path = file; loaded = false;
+    log("尚未检测到 bio/pt 编译表（连接真机后点击「编译并加载」即可生成）· " + e, true);
+    selectModel(emptyModel(file.split("\\").pop()));
   }
-  data = mock ? (samples.length ? samples : preview) : [];
-  selectModel(meta);
 }
 
 async function refreshModelList(extraItem = null) {
   scannedModels = await invoke("scan_models", { root: null });
   if (extraItem && !scannedModels.some(m => m.path === extraItem.path)) scannedModels.unshift(extraItem);
-  const list = [["", mock ? t("opt.builtinDemo") : t("opt.selectModel")]];
+  const list = [["", t("opt.selectModel")]];
   for (const m of scannedModels) list.push([m.path, m.label + (m.has_meta ? (m.irq ? " [IRQ]" : "") : " [未编译]")]);
   options("modelList", list, path);
   $("modelList").onchange = safe(async () => { await openModelPath($("modelList").value); });
 }
-
-$("platformMode").onchange = safe(() => work(async () => {
-  const sim = $("platformMode").value === "mock";
-  if (mock === sim) return;
-  if (connected || port) await request("disconnect");
-  mock = sim; connected = loaded = running = saving = armedStop = false; port = ""; samples = []; last = "";
-  await refreshModelList();
-  if (path) await openModelPath(path);
-  else { data = mock ? preview : []; selectModel(mock ? demo : emptyModel()); }
-  log(mock ? "已切换至离线仿真台架" : "已切换至 TargetPC1 (192.168.7.1) 真机平台");
-}));
 
 on("open", async () => {
   const file = await T.dialog.open({ multiple: false, filters: [{ name: "Simulink 模型", extensions: ["slx"] }] });
@@ -1469,50 +1489,85 @@ on("open", async () => {
   }
 });
 
-// ========== 工程控制：Connect / Build&Load / Load / Start / Stop ==========
+// ========== 工程控制：Connect（带开机智能 Load/Build 提醒）/ Build / Load / Start / Stop ==========
+async function syncTargetAppStatus() {
+  if (!connected || !path || running) return;
+  if (model.needs_rebuild) {
+    const yes = await confirmAction(
+      "检测到模型或 init.m 有未编译修改",
+      `当前模型 ${model.name} 的 .slx 或 init.m 比本地 .mldatx 更新（或缺少编译包）。\n是否立即执行「编译并加载」？`,
+      "立即编译并加载"
+    );
+    if (yes) await doBuild(true, true);
+  } else if (model.has_mldatx && targetAppName !== model.name) {
+    const yes = await confirmAction(
+      "目标机未加载当前应用（无需重编译）",
+      `Speedgoat 目标机刚上电或当前运行的是「${targetAppName || "loader"}」。\n本地已有最新编译包 ${model.name}.mldatx，是否立即 3 秒快速加载？`,
+      "快速加载 (.mldatx)"
+    );
+    if (yes) await doLoadOnly(true);
+  }
+}
+
 on("connect", () => work(async () => {
   if (connected) {
     if (running || saving) throw Error("运行或归档期间禁止断开连接，请先安全停机");
     await request("disconnect");
-    connected = loaded = running = saving = armedStop = false; port = "";
-    log("已断开 TargetPC1");
+    connected = loaded = running = saving = armedStop = false; targetAppName = ""; port = "";
+    log("已断开 Speedgoat TargetPC1");
   } else {
-    log("正在后台无弹窗启动 R2019a 并连接 TargetPC1 …");
+    log("正在后台无弹窗启动 R2019a 并连接 TargetPC1 (192.168.7.1) …");
     const r = await request("connect");
     connected = true;
+    targetAppName = String(r?.target_app || "");
     const isRun = /run/i.test(String(r?.status || ""));
     running = isRun;
-    if (isRun) { locked = true; setPhase("Running"); }
-    log("TargetPC1 已连接 · " + (r?.status || "ready"));
+    if (path && !isRun) {
+      const ir = await request("inspect_model", { path });
+      loaded = !!ir?.loaded;
+    } else {
+      loaded = !!path && targetAppName === model.name;
+    }
+    if (isRun) { locked = true; runGainLocked = true; setPhase("Running"); }
+    log(`TargetPC1 已连接 · 状态: ${r?.status || "stopped"} · 当前应用: ${targetAppName || "空"}`);
+    if (!isRun) await syncTargetAppStatus();
   }
   renderTable();
 }));
 
-async function doBuild(andLoad) {
-  if (!await confirmAction(andLoad ? "Build & Load" : "Build Model", `将运行 init.m 并执行无弹窗 R2019a slbuild：\n${path}`)) return;
-  loaded = false; renderTable(); log("Building model via R2019a …");
+async function doBuild(andLoad, skipConfirm = false) {
+  if (!skipConfirm && !await confirmAction("编译并加载 (Build & Load)", `将自动运行 init.m 并通过无弹窗 R2019a 编译：\n${path}`)) return;
+  loaded = false; renderTable(); log("正在后台无弹窗运行 init.m 并编译模型 …");
   await request("inspect_model", { path });
   const r = await request("build_model");
-  if (r.generated) selectModel({ ...await invoke("inspect", { path: r.generated }), generated: true });
+  if (r.generated) selectModel(await invoke("inspect", { path: r.generated }), true);
   if (andLoad) {
-    log("编译完成，正在自动加载至 TargetPC1 …");
-    await request("load_app"); loaded = true;
-    await readParams(view.pins); renderTable();
-    log("编译并加载完成，常用参数已回读");
+    log("编译完成，正在下载 .mldatx 至 TargetPC1 …");
+    const lr = await request("load_app");
+    targetAppName = String(lr?.target_app || model.name);
+    loaded = true;
+    const ids = (model.params || []).filter(e => isGainParam(e) || isRecipeParam(e)).map(e => e.id);
+    if (ids.length) await readParams(ids);
+    renderTable();
+    log("编译并加载完成，在线参数已回读");
   } else log("编译完成");
 }
 
-async function doLoadOnly() {
-  if (!await confirmAction("Load Application", `将已编译 .mldatx 加载至 TargetPC1：\n${model.name}`)) return;
-  loaded = false; renderTable(); log("Loading application …");
-  if (!model.generated) await request("inspect_model", { path });
-  await request("load_app"); loaded = true;
-  await readParams(view.pins); renderTable();
-  log("加载完成，常用参数已回读");
+async function doLoadOnly(skipConfirm = false) {
+  if (!skipConfirm && !await confirmAction("快速加载应用 (.mldatx)", `将本地已编译的 ${model.name}.mldatx 快速加载至 TargetPC1（约 3 秒）？`)) return;
+  loaded = false; renderTable(); log("正在加载 .mldatx 至 TargetPC1 …");
+  await request("inspect_model", { path });
+  const lr = await request("load_app");
+  targetAppName = String(lr?.target_app || model.name);
+  loaded = true;
+  const ids = (model.params || []).filter(e => isGainParam(e) || isRecipeParam(e)).map(e => e.id);
+  if (ids.length) await readParams(ids);
+  renderTable();
+  log("应用快速加载完成，在线参数已回读");
 }
 
 on("build", () => work(() => doBuild(true)));
-$("buildMore").onclick = ev => { ev.stopPropagation(); $("buildMenu").hidden = !$("buildMenu").hidden; $("stopMenu").hidden = $("settingsMenu").hidden = $("cardCtxMenu").hidden = true; };
+$("buildMore").onclick = ev => { ev.stopPropagation(); $("buildMenu").hidden = !$("buildMenu").hidden; $("stopMenu").hidden = $("settingsMenu").hidden = true; };
 on("menuBuildDeploy", () => { $("buildMenu").hidden = true; return work(() => doBuild(true)); });
 on("menuLoadOnly", () => { $("buildMenu").hidden = true; return work(() => doLoadOnly()); });
 
@@ -1528,8 +1583,8 @@ async function doStop(opts = {}) {
     else if (r.armed === false) { armedStop = false; sync(); log("已取消预约停机"); }
     else if (r.stopped) {
       armedStop = false;
-      if (r.had_round) { saving = true; sync(); log("目标机已停，正在保存与归档数据 …"); }
-      else { running = saving = false; sync(); log("目标机已停止"); }
+      if (r.had_round) { saving = true; sync(); log("目标机已停，正在收尾 …"); }
+      else { running = saving = false; sync(); renderTable(); log("目标机已停止"); }
     }
   } finally {
     stopBusy = false; sync();
@@ -1542,7 +1597,7 @@ on("stop", async () => {
   try { await doStop({ confirmed: false }); }
   catch (e) { if (String(e).includes("STOP_LOCKED")) await doStop({ arm: true }); else throw e; }
 });
-$("stopMore").onclick = ev => { ev.stopPropagation(); $("stopMenu").hidden = !$("stopMenu").hidden; $("buildMenu").hidden = $("settingsMenu").hidden = $("cardCtxMenu").hidden = true; };
+$("stopMore").onclick = ev => { ev.stopPropagation(); $("stopMenu").hidden = !$("stopMenu").hidden; $("buildMenu").hidden = $("settingsMenu").hidden = true; };
 on("menuArmStop", () => { $("stopMenu").hidden = true; return doStop({ arm: true }); });
 on("menuCancelArm", () => { $("stopMenu").hidden = true; return doStop({ cancel_arm: true }); });
 on("menuForceStop", () => { $("stopMenu").hidden = true; openForceDialog(); });
@@ -1553,18 +1608,12 @@ on("start", () => work(async () => {
   const startSeq = loadSeq;
   const speedPath = $("speed").value;
   const tailPath = $("tail").value;
-  if (!mock && !await confirmAction("Start TargetPC1", `${model.name}\n安全转速映射：${speedPath || "未映射（维持高速锁定）"}${scope ? "\n示波器测零期间请保持静止。" : ""}`)) return;
-  if (startSeq !== loadSeq || (!mock && !loaded)) {
-    log("模型状态已变化，本次启动已取消", true);
-    return;
-  }
-  if (mock) {
-    for (const e of model.params) {
-      const m = paramRole(e);
-      if (m.role && params[e.id]?.length) await request("set_param", { mock: true, index: e.id, value: params[e.id], role: m.role, base: m.base });
-    }
-  }
-  samples = []; data = []; replaying = false; armedStop = false;
+  const saveSummary = [saveSg ? "Speedgoat 10kHz" : null, saveDyn && port ? "DYN-200 扭矩" : null, saveScope ? "RTM2054 示波器" : null].filter(Boolean).join(" + ") || "仅屏幕查看（不落盘）";
+  if (!await confirmAction("启动真机实验", `模型：${model.name}\n安全转速通道：${speedPath || "未映射（维持高速锁定）"}\n停机存盘：${saveSummary}${saveScope ? "\n\n示波器测零期间请确保电机静止。" : ""}`, "启动实验")) return;
+  if (startSeq !== loadSeq || !loaded) { log("模型状态已变化，本次启动已取消", true); return; }
+
+  samples = []; data = []; replaying = false; armedStop = false; manualZoomed = false;
+  runGainLocked = true; // 每次启动实验自动重新锁死运行中调参防误触
   $("live").classList.add("active"); $("replay").classList.remove("active");
   const bioKeys = collectActiveBioKeys();
   runSignalPaths = bioKeys.map(k => k.slice(4));
@@ -1573,29 +1622,35 @@ on("start", () => work(async () => {
     return entry && entry.rows * entry.cols > 1 ? bp + "/s1" : bp;
   });
   renderDashboard(false); locked = true;
-  log(scope && !mock ? "示波器测零与预触发布防中 …" : "正在启动实验 …");
+  log(saveScope ? "示波器测零与预触发布防中 …" : "正在启动 Speedgoat 实时实验 …");
   const gains = scopeChannels.map(ch => scopeGains[ch] || 100);
   const dir = await request("start", {
-    mock, folder, scope, scope_addr: scopeAddr, scope_channels: scopeChannels, gain: gains,
+    folder, save_sg: saveSg, save_dyn: saveDyn, save_scope: saveScope,
+    scope_addr: scopeAddr, scope_channels: scopeChannels, gain: gains,
     speed: speedPath, tail: tailPath, signals: rpcSignals
   });
-  last = dir; running = true; renderTable(); renderTree();
-  log("Running · " + dir); setPhase("Running");
+  last = dir || "";
+  running = true;
+  renderTable(); renderTree(); renderPresets();
+  log("运行中 · " + (dir || "实时监看模式（不落盘）"));
+  setPhase("Running");
 }));
 
 on("live", () => {
   replaying = false; $("live").classList.add("active"); $("replay").classList.remove("active");
-  data = samples.length ? samples : (mock ? preview : []);
+  data = samples;
+  manualZoomed = false;
   renderDashboard(false);
-  setPhase(running ? "Running" : samples.length ? "Done" : mock ? "Preview" : "Idle");
+  setPhase(running ? "Running" : samples.length ? "Done" : "Idle");
 });
 async function playback(dir) {
   const rows = await request("replay", dir ? { dir } : {});
   if (!rows.length) throw Error("该批次无回放数据");
   replaying = true; $("replay").classList.add("active"); $("live").classList.remove("active");
   data = rows;
+  manualZoomed = false;
   renderDashboard(false);
-  setPhase("Replay"); log("Replay · " + (dir || last));
+  setPhase("Replay"); log("历史回放 · " + (dir || last));
 }
 on("replay", () => playback(last));
 const pickDir = () => T.dialog.open({ directory: true, multiple: false });
@@ -1612,10 +1667,10 @@ function updateTrigHint() {
   show("trigHint", en.length >= 1 && en.length <= 3 && idle ? t("trig.hint", { chs: en.join("/"), idle }) : t("trig.err"));
 }
 for (let i = 1; i <= 4; i++) $("en" + i).onchange = updateTrigHint;
-async function fillPorts() { options("port", [["", t("opt.portOff")], ...(mock ? [] : await invoke("ports"))], port); }
+async function fillPorts() { options("port", [["", t("opt.portOff")], ...(await invoke("ports"))], port); }
 on("refreshPorts", fillPorts);
 const openDevices = async () => {
-  await fillPorts(); $("scopeAddr").value = scopeAddr; $("autoScope").checked = scope;
+  await fillPorts(); $("scopeAddr").value = scopeAddr; $("autoScope").checked = saveScope;
   for (let i = 1; i <= 4; i++) { $("en" + i).checked = scopeChannels.includes(i); $("ch" + i).value = String(scopeGains[i] || 100); }
   updateTrigHint(); $("device").showModal();
 };
@@ -1623,14 +1678,110 @@ on("apply", async () => {
   const en = [1, 2, 3, 4].filter(i => $("en" + i).checked);
   if (en.length < 1 || en.length > 3) throw Error("示波器须启用 1–3 个通道");
   const nextPort = $("port").value;
-  if (!mock) await request("meter", { port: nextPort, cfg: Object.fromEntries(["baud", "mode", "td", "sd"].map(k => [k, +$(k).value])) });
-  port = nextPort; scope = $("autoScope").checked;
+  await request("meter", { port: nextPort, cfg: Object.fromEntries(["baud", "mode", "td", "sd"].map(k => [k, +$(k).value])) });
+  port = nextPort;
+  saveScope = $("autoScope").checked; localStorage.sgSaveScope = saveScope ? "1" : "0";
+  syncSaveChecks();
   scopeAddr = localStorage.scopeAddr = $("scopeAddr").value.trim() || "192.168.8.2:5025";
   scopeChannels = en; localStorage.scopeChannels = JSON.stringify(scopeChannels);
   for (let i = 1; i <= 4; i++) scopeGains[i] = +$("ch" + i).value;
   localStorage.scopeGains = JSON.stringify(scopeGains);
   $("device").close(); sync(); log("外设采集配置已应用");
 });
+
+// ========== 设置菜单与语言切换 ==========
+function applyLang(next, announce = false) {
+  lang = localStorage.sgLang = next === "en" ? "en" : "zh";
+  document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+  document.title = t("app.title");
+  document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = t(el.dataset.i18n); });
+  document.querySelectorAll("[data-i18n-title]").forEach(el => { el.title = t(el.dataset.i18nTitle); });
+  document.querySelectorAll("[data-i18n-placeholder]").forEach(el => { el.placeholder = t(el.dataset.i18nPlaceholder); });
+  show("chkLangZh", lang === "zh" ? "✓" : "");
+  show("chkLangEn", lang === "en" ? "✓" : "");
+  show("btnCollapseParams", $("tablePane").classList.contains("collapsed") ? t("btn.expand") : t("btn.collapse"));
+  applyFpsMode(fpsMode, false);
+
+  const modeVal = $("mode").value || "3";
+  options("mode", [[3, t("opt.mode3")], [0, t("opt.mode0")]], modeVal);
+  if ($("modelList").options.length) $("modelList").options[0].text = t("opt.selectModel");
+  if ($("speed").options.length) $("speed").options[0].text = t("opt.speedNone");
+  if ($("tail").options.length) $("tail").options[0].text = t("opt.tailNone");
+  if ($("port").options.length && $("port").options[0].value === "") $("port").options[0].text = t("opt.portOff");
+
+  setPhase(currentPhase);
+  if (model && view) {
+    show("appMetaText", t("meta.summary", { sig: model.signals.length, par: model.params.length, irq: model.irq ? " · IRQ" : "" }));
+    renderTree(); renderTable(); renderDashboard(true);
+  }
+  updateTrigHint(); updateMeasureText(); sync();
+  if (announce) log(t("log.langSwitched"));
+}
+
+$("settingsBtn").onclick = ev => {
+  ev.stopPropagation();
+  $("buildMenu").hidden = $("stopMenu").hidden = true;
+  $("settingsMenu").hidden = !$("settingsMenu").hidden;
+};
+on("menuLangZh", () => { $("settingsMenu").hidden = true; applyLang("zh", true); });
+on("menuLangEn", () => { $("settingsMenu").hidden = true; applyLang("en", true); });
+on("menuThemeDark", () => { $("settingsMenu").hidden = true; applyTheme("dark"); });
+on("menuThemeLight", () => { $("settingsMenu").hidden = true; applyTheme("light"); });
+on("menuFpsVsync", () => { $("settingsMenu").hidden = true; applyFpsMode("vsync", true); });
+on("menuFps60", () => { $("settingsMenu").hidden = true; applyFpsMode("60hz", true); });
+on("menuResetLayout", () => {
+  $("settingsMenu").hidden = true;
+  layoutMode = localStorage.sgLayout = "2x2";
+  maximizedPaneId = null;
+  panes = defaultPanesForModel();
+  persist(); renderDashboard(false);
+  log(t("log.layoutReset"));
+});
+on("menuDaq", async () => { $("settingsMenu").hidden = true; await openDevices(); });
+on("menuOpenRun", async () => { $("settingsMenu").hidden = true; const d = await pickDir(); if (d) await playback(d); });
+on("menuFolder", async () => { $("settingsMenu").hidden = true; const d = await pickDir(); if (d) { folder = localStorage.folder = d; log("归档根目录 · " + d); } });
+on("menuUpdate", () => { $("settingsMenu").hidden = true; return checkUpdate(false); });
+
+// ========== 防呆状态同步 ==========
+function sync() {
+  const busy = running || saving || pending;
+  for (const k of ["open", "modelList", "speed", "tail", "install", "replay", "retry", "menuDaq", "menuOpenRun", "menuFolder", "menuUpdate", "chkSaveSg", "chkSaveDyn", "chkSaveScope", "reset"]) {
+    if ($(k)) $(k).disabled = busy;
+  }
+  $("connect").disabled = pending || running || saving;
+  show("connectLabel", connected ? t("btn.disconnect") : t("btn.connect"));
+  $("build").disabled = $("buildMore").disabled = busy || !path || !connected;
+  $("buildDot").hidden = !(path && model.needs_rebuild);
+  $("start").disabled = busy || !loaded;
+  $("stop").disabled = (!running && !connected) || saving || stopBusy;
+  $("stopMore").disabled = $("stop").disabled;
+  if ($("buildMore").disabled) $("buildMenu").hidden = true;
+  if ($("stopMore").disabled) $("stopMenu").hidden = true;
+  $("readPinned").hidden = !loaded;
+
+  $("stop").classList.toggle("armed", armedStop && running);
+  show("stopLabel", armedStop && running ? t("btn.waitStop") : t("btn.stop"));
+  $("armBadge").hidden = !(armedStop && running);
+  $("menuCancelArm").hidden = !armedStop;
+  $("lamp").className = "led" + (running ? " on" : "");
+
+  $("connDot").className = "led" + (connected ? " on" : "");
+  show("connText", loaded ? t("conn.loaded") : connected ? t("conn.online") : t("conn.offline"));
+  show("modelTag", loaded ? t("tag.loaded") : connected ? t("tag.online") : t("tag.offline"));
+  show("dyn", port || t("dyn.off"));
+  show("rtm", saveScope ? `CH${scopeChannels.join("/")}` : t("rtm.off"));
+  show("slrt", connected ? (targetAppName || "R2019a") : t("slrt.offline"));
+  show("sbModel", model.name);
+  $("ledTarget").className = "led" + (connected ? " on" : "");
+  $("ledDyn").className = "led" + (port ? " on" : "");
+  $("ledRtm").className = "led" + (saveScope ? " on" : "");
+}
+
+async function work(fn) {
+  if (pending) return;
+  pending = true; sync(); renderTable();
+  try { return await fn(); } finally { pending = false; sync(); renderTable(); }
+}
 
 // ========== 在线更新 ==========
 let updater = null, checkingUpdate = false;
@@ -1645,7 +1796,7 @@ async function checkUpdate(silent) {
   if (checkingUpdate || $("update").open) return;
   checkingUpdate = true;
   try {
-    if (!silent) log("Checking GitHub Releases …");
+    if (!silent) log("检查 GitHub Releases 更新中 …");
     const next = await T.updater.check({ timeout: 12000 });
     if (!next) { if (!silent) log(t("log.upToDate")); return; }
     if ($("update").open) { if (typeof next.close === "function") next.close().catch(() => {}); return; }
@@ -1672,22 +1823,38 @@ on("install", () => work(async () => {
   } catch (e) { $("update").returnValue = "no"; show("notes", String(e)); }
 }));
 
-// ========== 启动初始化 ==========
-let paint = false;
+// ========== 启动初始化（支持跟随屏幕 / 60 Hz 刷新率控制） ==========
+let paintScheduled = false;
+let lastPaintMs = 0;
+function scheduleFramePaint() {
+  if (paintScheduled || replaying) return;
+  paintScheduled = true;
+  const tick = now => {
+    if (fpsMode === "60hz" && now - lastPaintMs < 16.2) {
+      requestAnimationFrame(tick);
+      return;
+    }
+    paintScheduled = false;
+    lastPaintMs = now;
+    data = samples;
+    updateAllLive(samples.at(-1));
+    refreshPlotsNow();
+  };
+  requestAnimationFrame(tick);
+}
+
 async function init() {
   await invoke("trace", { stage: "init" });
   applyTheme(theme);
   applyLang(lang, false);
+  syncSaveChecks();
+  syncTimeWinUi();
   initSplitters();
   await refreshModelList();
 
-  preview = await invoke("preview");
-  data = preview;
-  selectModel(demo);
-
   await T.event.listen("drag-state", ({ payload }) => { $("dropOverlay").hidden = !payload; });
   await T.event.listen("file-drop", safe(async ({ payload: dropped }) => {
-    if (running || saving || pending) { log("当前忙碌，暂不切换模型", true); return; }
+    if (running || saving || pending) { log("运行或归档中禁止切换模型", true); return; }
     await openModelPath(dropped);
     if (!scannedModels.some(m => m.path === dropped)) {
       scannedModels.unshift({ label: dropped.split("\\").pop(), name: dropped.split("\\").pop(), path: dropped, has_meta: true, irq: false });
@@ -1696,24 +1863,21 @@ async function init() {
     $("modelList").value = dropped;
   }));
 
+  await T.event.listen("meter_live", ({ payload: m }) => {
+    if (running || replaying || !m?.valid) return;
+    show("hudTorque", Number.isFinite(m.torque) ? m.torque.toFixed(2) : "—");
+    show("hudPower", Number.isFinite(m.power) ? m.power.toFixed(1) : "—");
+  });
+
   await T.event.listen("samples", ({ payload: batch }) => {
     if (!Array.isArray(batch) || !batch.length) return;
     samples.push(...batch);
     const p = batch.at(-1);
     const lock = !(Number.isFinite(p.rpm) && Math.abs(p.rpm) <= 100);
     if (locked !== lock) { locked = lock; sync(); }
-    if (mock) setPhase(p.t < 2 ? "Align" : p.t < 3 ? "Accel" : p.t < 5 ? "No-Load" : p.t < 7 ? "Load Step" : p.t < 10 ? "1000 rpm" : "Decel");
-    if (!paint && !replaying) {
-      paint = true;
-      requestAnimationFrame(() => {
-        paint = false; data = samples;
-        updateAllCardsLive(samples.at(-1));
-        for (const w of cardWidgets.values()) {
-          if (w.uplot) w.uplot.setData(colsFor(samples, w.defs));
-        }
-      });
-    }
+    scheduleFramePaint();
   });
+
   await T.event.listen("armed_triggered", ({ payload: rpm }) => {
     armedStop = false; saving = true; sync();
     log(`转速降至 ${Number(rpm).toFixed(1)} rpm（≤100 rpm），预约安全停机已自动触发`);
@@ -1721,17 +1885,24 @@ async function init() {
   await T.event.listen("fault", ({ payload }) => {
     locked = true;
     if (String(payload).includes("已断开")) {
-      connected = loaded = running = saving = armedStop = false;
+      connected = loaded = running = saving = armedStop = false; targetAppName = "";
       setPhase("Link Lost");
     }
-    sync(); log(payload, true);
+    sync(); renderTable(); log(payload, true);
   });
   await T.event.listen("saving", () => { saving = true; sync(); setPhase("Saving"); });
   await T.event.listen("saved", ({ payload: r }) => {
-    running = saving = armedStop = false; sync(); renderTable(); renderTree();
-    setPhase(r.errors.length ? "Partial" : "Saved");
-    $("confirmStop").close(); $("retry").hidden = mock || !r.errors.length;
-    log((r.errors.length ? r.errors.join(" · ") : "批次已归档") + " · " + r.dir, !!r.errors.length);
+    running = saving = armedStop = false; runGainLocked = true;
+    sync(); renderTable(); renderTree(); renderPresets();
+    if (!r.saved_any) {
+      setPhase("Done");
+      $("confirmStop").close(); $("retry").hidden = true;
+      log("实验已安全停机（本次未勾选存盘，波形保留在当前画面供查看）");
+    } else {
+      setPhase(r.errors.length ? "Partial" : "Saved");
+      $("confirmStop").close(); $("retry").hidden = !r.errors.length;
+      log((r.errors.length ? r.errors.join(" · ") : "批次已归档") + " · " + r.dir, !!r.errors.length);
+    }
   });
 
   const state = await invoke("ready");
@@ -1743,14 +1914,15 @@ async function init() {
     }
     $("modelList").value = state.preview_model;
   } else {
-    const demoItem = scannedModels.find(m => m.name === "pmsm_speedgoat_host_demo" && m.has_meta);
+    const demoItem = scannedModels.find(m => m.name === "pmsm_speedgoat_host_demo" && m.has_meta) || scannedModels.find(m => m.has_meta);
     if (demoItem) {
       await openModelPath(demoItem.path);
       $("modelList").value = demoItem.path;
+    } else {
+      selectModel(emptyModel());
     }
   }
-  updateAllCardsLive(data[Math.floor(data.length * 0.68)] || data.at(-1));
-  setPhase("Preview");
+  setPhase("Idle");
   if (!state.smoke && !state.preview_model) checkUpdate(true);
 }
 

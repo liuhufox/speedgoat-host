@@ -3,9 +3,10 @@ mod bridge;
 mod dyn200;
 mod engine;
 mod mat_v5;
-mod mock_bench;
 mod model;
 mod rtm;
+mod types;
+
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
@@ -13,35 +14,53 @@ use std::{
     time::Duration,
 };
 use tauri::{Emitter, Manager, State};
+
 type Res<T> = Result<T, String>;
+
 #[tauri::command]
-fn trace(stage:String){
-    if std::env::args().any(|s|s=="--smoke-test"){
+fn trace(stage: String) {
+    if std::env::args().any(|s| s == "--smoke-test") {
         use std::io::Write;
-        if let Ok(mut f)=std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("sg-smoke.log")){
-            let _=writeln!(f,"{} {}",std::process::id(),stage);
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(std::env::temp_dir().join("sg-smoke.log"))
+        {
+            let _ = writeln!(f, "{} {}", std::process::id(), stage);
         }
     }
 }
+
 #[tauri::command]
 fn inspect(path: String) -> Res<model::Model> {
     model::read(&PathBuf::from(path))
 }
+
+#[tauri::command]
+fn update_init_var(
+    path: String,
+    name: String,
+    value: String,
+    host: State<'_, engine::Shared>,
+) -> Res<model::Model> {
+    if host.lock().map_err(|_| "状态锁不可用")?.busy {
+        return Err("运行或归档期间严禁修改 init.m 编译配置，请先安全停机".into());
+    }
+    model::update_init_var(&PathBuf::from(path), &name, &value)
+}
+
 #[tauri::command]
 fn scan_models(root: Option<String>) -> Vec<model::ModelItem> {
     model::scan(root.as_deref().map(Path::new))
 }
+
 #[tauri::command]
 fn ports() -> Res<Vec<String>> {
     serialport::available_ports()
         .map(|p| p.into_iter().map(|s| s.port_name).collect())
         .map_err(|e| e.to_string())
 }
-#[tauri::command]
-fn preview() -> Vec<mock_bench::Point> {
-    let mut b=mock_bench::Bench::new([1.,1.]);
-    (0..1350).map(|_|b.step()).collect()
-}
+
 #[tauri::command]
 fn ready(window: tauri::WebviewWindow) -> Res<Value> {
     trace("ready".into());
@@ -62,6 +81,7 @@ fn ready(window: tauri::WebviewWindow) -> Res<Value> {
     }
     Ok(json!({"smoke": smoke, "preview_model": preview_model}))
 }
+
 #[tauri::command]
 async fn control(
     cmd: String,
@@ -84,8 +104,9 @@ async fn control(
     .await
     .map_err(|e| e.to_string())?
 }
+
 fn main() {
-    if std::env::args().any(|s|s=="--smoke-test"){
+    if std::env::args().any(|s| s == "--smoke-test") {
         std::panic::set_hook(Box::new(|e| trace(e.to_string())));
     }
     trace("main".into());
@@ -95,18 +116,33 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .invoke_handler(tauri::generate_handler![inspect, scan_models, ports, control, preview, ready, trace])
-        .on_page_load(|_,payload|trace(format!("{:?}",payload.event())))
+        .invoke_handler(tauri::generate_handler![
+            inspect,
+            update_init_var,
+            scan_models,
+            ports,
+            control,
+            ready,
+            trace
+        ])
+        .on_page_load(|_, payload| trace(format!("{:?}", payload.event())))
         .setup(move |app| {
             trace("setup".into());
-            let window=tauri::WebviewWindowBuilder::from_config(app.handle(),&app.config().app.windows[0]).and_then(|b|b.build());
-            if let Err(e)=window{
+            let window = tauri::WebviewWindowBuilder::from_config(
+                app.handle(),
+                &app.config().app.windows[0],
+            )
+            .and_then(|b| b.build());
+            if let Err(e) = window {
                 trace(format!("WebView2: {e}"));
-                if !std::env::args().any(|s|s=="--smoke-test"){
-                    let _=std::fs::write(std::env::temp_dir().join("SpeedgoatHost-startup.log"), e.to_string());
+                if !std::env::args().any(|s| s == "--smoke-test") {
+                    let _ = std::fs::write(
+                        std::env::temp_dir().join("SpeedgoatHost-startup.log"),
+                        e.to_string(),
+                    );
                 }
                 app.handle().exit(2);
-                return Ok(())
+                return Ok(());
             }
             engine::start(shared, app.handle().clone());
             Ok(())
@@ -151,6 +187,7 @@ fn main() {
         .run(tauri::generate_context!())
         .expect("启动失败")
 }
+
 #[cfg(test)]
 fn test_dir(s: &str) -> PathBuf {
     let p = std::env::var_os("SG_TEST_DIR")

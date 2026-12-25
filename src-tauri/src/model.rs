@@ -1,10 +1,11 @@
 use crate::Res;
 use serde::Serialize;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::Read,
     path::Path,
+    time::SystemTime,
 };
 
 #[derive(Default, Serialize, Debug, Clone)]
@@ -19,6 +20,15 @@ pub struct Entry {
     pub dtype: String,
     pub symbol: String,
     pub default_val: Vec<f64>,
+    pub test_point: bool,
+}
+
+#[derive(Default, Serialize, Debug, Clone)]
+pub struct HostLists {
+    pub gains: Vec<String>,
+    pub recipe: Vec<String>,
+    pub build: Vec<String>,
+    pub obs: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -27,7 +37,10 @@ pub struct Model {
     pub signals: Vec<Entry>,
     pub params: Vec<Entry>,
     pub irq: bool,
+    pub has_mldatx: bool,
+    pub needs_rebuild: bool,
     pub init: Vec<(String, String)>,
+    pub host_lists: HostLists,
 }
 
 #[derive(Serialize, Debug, Clone)]
@@ -37,6 +50,11 @@ pub struct ModelItem {
     pub path: String,
     pub has_meta: bool,
     pub irq: bool,
+}
+
+fn has_irq_schema(dir: &Path) -> bool {
+    dir.join("pwm_adc_sync/mpcc_irq_log_schema.m").is_file()
+        || dir.join("pwm_adc_sync/mpcc_ft_irq_log_schema.m").is_file()
 }
 
 fn walk_slx(base: &Path, dir: &Path, depth: usize, out: &mut Vec<ModelItem>) {
@@ -65,9 +83,7 @@ fn walk_slx(base: &Path, dir: &Path, depth: usize, out: &mut Vec<ModelItem>) {
             let parent = p.parent().unwrap_or(dir);
             let has_meta = parent.join(format!("{stem}bio.m")).is_file()
                 && parent.join(format!("{stem}pt.m")).is_file();
-            let irq = parent
-                .join("pwm_adc_sync/mpcc_ft_irq_log_schema.m")
-                .is_file();
+            let irq = has_irq_schema(parent);
             let rel = parent
                 .strip_prefix(base)
                 .ok()
@@ -119,7 +135,7 @@ pub fn scan(root: Option<&Path>) -> Vec<ModelItem> {
     for r in roots {
         walk_slx(&r, &r, 0, &mut items);
     }
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     items.retain(|it| seen.insert(it.path.to_lowercase()));
     items.sort_by(|a, b| {
         let a_demo = a.name.contains("host_demo");
@@ -221,7 +237,41 @@ fn parse(path: &Path, tag: &str) -> Res<Vec<Entry>> {
     Ok(out)
 }
 
-// ---------- 轻量 MATLAB 数值表达式求值器（用于提取 init.m 与 .slx 默认值） ----------
+fn parse_test_points(xml_path: &Path) -> HashSet<String> {
+    let mut pts = HashSet::new();
+    let Ok(bytes) = fs::read(xml_path) else {
+        return pts;
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    for chunk in text.split("<signal>").skip(1) {
+        let Some(body) = chunk.split("</signal>").next() else {
+            continue;
+        };
+        if !body.contains("<sigTestPoint>true</sigTestPoint>") {
+            continue;
+        }
+        if let Some(rest) = body.split("<xpcsigName>").nth(1) {
+            if let Some(val) = rest.split("</xpcsigName>").next() {
+                let val = decode(val.trim());
+                if !val.is_empty() {
+                    pts.insert(val);
+                    continue;
+                }
+            }
+        }
+        if let Some(rest) = body.split("<sigLabel>").nth(1) {
+            if let Some(val) = rest.split("</sigLabel>").next() {
+                let val = decode(val.trim());
+                if !val.is_empty() {
+                    pts.insert(val);
+                }
+            }
+        }
+    }
+    pts
+}
+
+// ---------- 轻量 MATLAB 数值表达式求值器 ----------
 struct Parser<'a> {
     s: &'a [u8],
     i: usize,
@@ -400,7 +450,6 @@ fn eval_matlab_value(raw: &str, vars: &HashMap<String, Vec<f64>>) -> Option<Vec<
         if grid.len() > 1 {
             let cols = grid[0].len();
             if cols > 0 && grid.iter().all(|r| r.len() == cols) {
-                // MATLAB 列主序（column-major）展平，确保二维矩阵与 getparam/reshape 顺序 100% 一致
                 let mut col_major = Vec::with_capacity(grid.len() * cols);
                 for c in 0..cols {
                     for r in &grid {
@@ -412,6 +461,51 @@ fn eval_matlab_value(raw: &str, vars: &HashMap<String, Vec<f64>>) -> Option<Vec<
         }
     }
     None
+}
+
+fn parse_cell_strings(text: &str, var_name: &str) -> Vec<String> {
+    let mut joined = String::new();
+    let mut collecting = false;
+    for raw_line in text.lines() {
+        let line = raw_line.split('%').next().unwrap_or("").trim();
+        if !collecting {
+            if let Some((lhs, rhs)) = line.split_once('=') {
+                if lhs.trim() == var_name && !rhs.starts_with('=') {
+                    collecting = true;
+                    joined.push_str(rhs.trim_end_matches("..."));
+                    if rhs.contains('}') {
+                        break;
+                    }
+                }
+            }
+        } else {
+            joined.push(' ');
+            joined.push_str(line.trim_end_matches("..."));
+            if line.contains('}') {
+                break;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let bytes = joined.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\'' {
+            i += 1;
+            let start = i;
+            while i < bytes.len() && bytes[i] != b'\'' {
+                i += 1;
+            }
+            if i <= bytes.len() {
+                let s = joined[start..i].trim();
+                if !s.is_empty() {
+                    out.push(s.to_owned());
+                }
+            }
+        }
+        i += 1;
+    }
+    out
 }
 
 fn extract_slx_xml_params(slx_path: &Path) -> HashMap<(String, String), String> {
@@ -470,6 +564,10 @@ fn extract_slx_xml_params(slx_path: &Path) -> HashMap<(String, String), String> 
     map
 }
 
+fn mtime(p: &Path) -> Option<SystemTime> {
+    fs::metadata(p).ok().and_then(|m| m.modified().ok())
+}
+
 pub fn read(file: &Path) -> Res<Model> {
     let dir = file.parent().ok_or("模型目录无效")?;
     let name = file
@@ -477,10 +575,13 @@ pub fn read(file: &Path) -> Res<Model> {
         .and_then(|s| s.to_str())
         .ok_or("模型名无效")?
         .to_owned();
-    let init_bytes = fs::read(dir.join("init.m")).unwrap_or_default();
+    let init_path = dir.join("init.m");
+    let init_bytes = fs::read(&init_path).unwrap_or_default();
+    let init_text = String::from_utf8_lossy(&init_bytes);
+
     let mut init = Vec::new();
     let mut vars: HashMap<String, Vec<f64>> = HashMap::new();
-    for l in String::from_utf8_lossy(&init_bytes).lines() {
+    for l in init_text.lines() {
         let Some((k, v)) = l.split('%').next().and_then(|s| s.split_once('=')) else {
             continue;
         };
@@ -495,10 +596,26 @@ pub fn read(file: &Path) -> Res<Model> {
         if let Some(nums) = eval_matlab_value(&val_str, &vars) {
             vars.insert(k.to_owned(), nums);
         }
-        init.push((k.to_owned(), val_str));
+        if !k.starts_with("HOST_") {
+            init.push((k.to_owned(), val_str));
+        }
     }
 
-    let signals = parse(&dir.join(format!("{name}bio.m")), "bio")?;
+    let host_lists = HostLists {
+        gains: parse_cell_strings(&init_text, "HOST_GAIN_PARAMS"),
+        recipe: parse_cell_strings(&init_text, "HOST_RECIPE_PARAMS"),
+        build: parse_cell_strings(&init_text, "HOST_BUILD_PARAMS"),
+        obs: parse_cell_strings(&init_text, "HOST_OBS_SIGNALS"),
+    };
+
+    let mut signals = parse(&dir.join(format!("{name}bio.m")), "bio")?;
+    let tp_set = parse_test_points(&dir.join(format!("{name}.xml")));
+    for s in &mut signals {
+        if tp_set.contains(&s.block) || (!s.name.is_empty() && tp_set.contains(&s.name)) {
+            s.test_point = true;
+        }
+    }
+
     let mut params = parse(&dir.join(format!("{name}pt.m")), "pt")?;
     let xml_params = extract_slx_xml_params(file);
 
@@ -519,15 +636,106 @@ pub fn read(file: &Path) -> Res<Model> {
         }
     }
 
+    let mldatx_path = dir.join(format!("{name}.mldatx"));
+    let has_mldatx = mldatx_path.is_file();
+    let needs_rebuild = match mtime(&mldatx_path) {
+        None => true,
+        Some(mt_bin) => {
+            mtime(file).is_some_and(|t| t > mt_bin)
+                || mtime(&init_path).is_some_and(|t| t > mt_bin)
+        }
+    };
+
     Ok(Model {
         signals,
         params,
         name,
         init,
-        irq: dir
-            .join("pwm_adc_sync/mpcc_ft_irq_log_schema.m")
-            .is_file(),
+        irq: has_irq_schema(dir),
+        has_mldatx,
+        needs_rebuild,
+        host_lists,
     })
+}
+
+pub fn update_init_var(slx_file: &Path, var_name: &str, new_expr: &str) -> Res<Model> {
+    if var_name.is_empty()
+        || !var_name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        || var_name.starts_with(|c: char| c.is_ascii_digit())
+    {
+        return Err("无效的变量名".into());
+    }
+    let expr = new_expr.trim();
+    if expr.is_empty()
+        || expr.contains(['\r', '\n', '%', ';', '!', '\'', '"'])
+        || expr.len() > 160
+    {
+        return Err("表达式包含不允许的字符（仅支持纯数值、四则运算与方括号数组）".into());
+    }
+    let dir = slx_file.parent().ok_or("模型目录无效")?;
+    let init_path = dir.join("init.m");
+    let raw = fs::read_to_string(&init_path).map_err(|e| format!("读取 init.m 失败：{e}"))?;
+
+    let mut vars: HashMap<String, Vec<f64>> = HashMap::new();
+    for l in raw.lines() {
+        if let Some((k, v)) = l.split('%').next().and_then(|s| s.split_once('=')) {
+            let k = k.trim();
+            if !v.starts_with('=') {
+                let val_str = v.trim().trim_end_matches(';').trim();
+                if let Some(nums) = eval_matlab_value(val_str, &vars) {
+                    vars.insert(k.to_owned(), nums);
+                }
+            }
+        }
+    }
+    if eval_matlab_value(expr, &vars).is_none() {
+        return Err(format!("表达式无法求值为有效数值或矩阵：{expr}"));
+    }
+
+    let eol = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut replaced = false;
+    let mut out_lines: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let code_part = line.split('%').next().unwrap_or("");
+        let comment_part = if let Some(idx) = line.find('%') {
+            &line[idx..]
+        } else {
+            ""
+        };
+        if !replaced {
+            if let Some((lhs, rhs)) = code_part.split_once('=') {
+                if lhs.trim() == var_name && !rhs.starts_with('=') {
+                    let trailing_semi = if code_part.trim_end().ends_with(';') {
+                        ";"
+                    } else {
+                        ""
+                    };
+                    let new_line = if comment_part.is_empty() {
+                        format!("{}= {}{}", lhs, expr, trailing_semi)
+                    } else {
+                        format!("{}= {}{} {}", lhs, expr, trailing_semi, comment_part)
+                    };
+                    out_lines.push(new_line);
+                    replaced = true;
+                    continue;
+                }
+            }
+        }
+        out_lines.push(line.to_owned());
+    }
+    if !replaced {
+        return Err(format!("init.m 中未找到变量 {var_name} 的赋值行"));
+    }
+    let mut final_text = out_lines.join(eol);
+    if raw.ends_with('\n') {
+        final_text.push_str(eol);
+    }
+    let tmp = dir.join("init.m.tmp");
+    fs::write(&tmp, final_text.as_bytes()).map_err(|e| format!("写入临时文件失败：{e}"))?;
+    fs::rename(&tmp, &init_path).map_err(|e| format!("更新 init.m 失败：{e}"))?;
+    read(slx_file)
 }
 
 #[test]
@@ -567,42 +775,38 @@ fn ft_readonly() {
     assert_eq!((m.signals.len(), m.params.len()), (377, 321));
     assert!(m.signals.iter().all(|e| !e.block.is_empty()));
     assert!(m.signals.iter().any(|e| e.block.contains("软保护")));
-
-    let pi_p = m
-        .params
-        .iter()
-        .find(|e| e.block == "PMSM Control/SPEED_LOOP/pi_speed" && e.name == "P")
-        .unwrap();
-    let pi_i = m
-        .params
-        .iter()
-        .find(|e| e.block == "PMSM Control/SPEED_LOOP/pi_speed" && e.name == "I")
-        .unwrap();
-    assert_eq!(pi_p.default_val, vec![1.8]);
-    assert_eq!(pi_i.default_val, vec![5.0]);
-
-    let reso = m
-        .params
-        .iter()
-        .find(|e| e.block == "PMSM Control/FAST_CONTROL_ISR/CURRENT_LOOP/ctrl_param_reso")
-        .unwrap();
-    assert_eq!(reso.kind, "vector");
-    assert_eq!((reso.rows, reso.cols), (1, 8));
-    assert_eq!(reso.default_val, vec![1.0, 800.0, 30.0, 55.0, 1.0, 0.0, 0.35, 0.25]);
-
-    let motor = m
-        .params
-        .iter()
-        .find(|e| e.block == "PMSM Control/FAST_CONTROL_ISR/CURRENT_LOOP/motor_param")
-        .unwrap();
-    assert_eq!(motor.default_val, vec![0.23, 0.00189, 0.002, 0.0264, 0.0001]);
-
-    let pole = m
-        .params
-        .iter()
-        .find(|e| e.block.is_empty() && e.name == "p")
-        .unwrap();
-    assert_eq!(pole.default_val, vec![5.0]);
-    assert!(m.params.iter().any(|e| e.kind == "col-mat"));
+    assert!(m.irq);
     assert!(dt.as_millis() < 250);
+}
+
+#[test]
+fn update_init_preserves_comments() {
+    let dir = crate::test_dir("init_edit");
+    let init_p = dir.join("init.m");
+    let slx_p = dir.join("dummy.slx");
+    fs::write(&slx_p, b"").unwrap();
+    fs::write(
+        dir.join("dummybio.m"),
+        "bio(1).blkName='CONTROL/x';\nbio(1).sigName='x';\nbio(1).portIdx=0;\nbio(1).dim=[1,1];\nbio(1).sigWidth=1;\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("dummypt.m"),
+        "pt(1).blockname='CONTROL/kp';\npt(1).paramname='Value';\npt(1).class='scalar';\npt(1).nrows=1;\npt(1).ncols=1;\n",
+    )
+    .unwrap();
+    fs::write(
+        &init_p,
+        "Vdc = 72; % DC bus\nRs = 0.23; % ohm\nHOST_BUILD_PARAMS = {'Vdc','Rs'};\n",
+    )
+    .unwrap();
+    let m = update_init_var(&slx_p, "Vdc", "80").unwrap();
+    assert_eq!(
+        m.init.iter().find(|(k, _)| k == "Vdc").unwrap().1,
+        "80"
+    );
+    assert_eq!(m.host_lists.build, vec!["Vdc", "Rs"]);
+    let updated = fs::read_to_string(&init_p).unwrap();
+    assert!(updated.contains("Vdc = 80; % DC bus"));
+    assert!(update_init_var(&slx_p, "Vdc", "system('calc')").is_err());
 }

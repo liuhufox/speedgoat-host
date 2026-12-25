@@ -10,42 +10,43 @@
 <script defer src="app.js"></script>
 </head>
 <body>
-<!-- ========== 现代化单行极简顶栏（48px，轻盈无笨重双层工业条） ========== -->
+<!-- ========== 单行极简顶栏（纯真机 + 3路独立存盘 + 监控分屏 + 自定义时间窗） ========== -->
 <header class="topbar">
   <div class="tb-left">
-    <button id="btnToggleSidebar" class="icon-btn" data-i18n-title="top.sidebarTitle" title="展开或收起左侧变量与硬件栏">☰</button>
+    <button id="btnToggleSidebar" class="icon-btn" data-i18n-title="top.sidebarTitle" title="展开或收起左侧栏">☰</button>
     <div class="app-brand">
       <img src="mark.svg" alt="" width="20" height="20">
       <strong data-i18n="app.title">Speedgoat 上位机</strong>
     </div>
   </div>
 
+  <!-- 纯真机目标机连接 -->
   <div class="tb-group">
-    <select id="platformMode" class="pill-sel">
-      <option value="mock" selected>离线仿真台架</option>
-      <option value="real">TargetPC1 真机</option>
-    </select>
-    <span class="conn-pill"><i id="connDot" class="led on"></i><span id="connText">仿真就绪</span></span>
-    <button id="connect" class="pill-btn" data-i18n-title="btn.connectTitle" title="连接或断开 Speedgoat TargetPC1"><span id="connectLabel">连接</span></button>
+    <span class="conn-pill"><i id="connDot" class="led"></i><span id="connText">未连接</span></span>
+    <button id="connect" class="pill-btn" data-i18n-title="btn.connectTitle" title="连接或断开 Speedgoat TargetPC1"><span id="connectLabel">连接真机</span></button>
   </div>
 
+  <!-- 模型与编译加载 -->
   <div class="tb-group tb-model">
     <select id="modelList" class="pill-sel model-sel"></select>
     <button id="open" class="pill-btn" data-i18n="btn.openSlx" data-i18n-title="btn.openSlxTitle" title="打开本地 .slx 模型">打开</button>
     <div class="split-wrap">
-      <button id="build" class="pill-btn" data-i18n="btn.buildLoad" data-i18n-title="btn.buildLoadTitle" title="编译并下载至 TargetPC1">编译并加载</button>
+      <button id="build" class="pill-btn" data-i18n-title="btn.buildLoadTitle" title="运行 init.m、编译并下载至 TargetPC1">
+        <i id="buildDot" class="warn-dot" hidden></i><span data-i18n="btn.buildLoad">编译并加载</span>
+      </button>
       <button id="buildMore" class="pill-caret" data-i18n-title="btn.buildMoreTitle" title="更多构建选项">▾</button>
       <div id="buildMenu" class="pop-menu" hidden>
         <button id="menuBuildDeploy" data-i18n="btn.menuBuildDeploy">编译并加载 (.slx → TargetPC1)</button>
-        <button id="menuLoadOnly" data-i18n="btn.menuLoadOnly">仅加载已编译应用 (.mldatx)</button>
+        <button id="menuLoadOnly" data-i18n="btn.menuLoadOnly">快速加载已编译应用 (.mldatx · 3秒)</button>
       </div>
     </div>
   </div>
 
+  <!-- 运行启停 + 3 路独立停机存盘勾 -->
   <div class="tb-group">
     <button id="start" class="pill-btn btn-start" data-i18n-title="btn.startTitle" title="启动实时实验">▶ <span data-i18n="btn.start">启动</span></button>
     <div class="split-wrap">
-      <button id="stop" class="pill-btn btn-stop" disabled data-i18n-title="btn.stopTitle" title="安全停机">■ <span id="stopLabel">安全停机</span></button>
+      <button id="stop" class="pill-btn btn-stop" disabled data-i18n-title="btn.stopTitle" title="安全停机（>100 rpm 预约停机）">■ <span id="stopLabel">安全停机</span></button>
       <button id="stopMore" class="pill-caret" disabled data-i18n-title="btn.stopMoreTitle" title="停机与急停选项">▾</button>
       <div id="stopMenu" class="pop-menu" hidden>
         <button id="menuArmStop" data-i18n="btn.menuArmStop">预约安全停机（≤100 rpm 自动停）</button>
@@ -53,23 +54,47 @@
         <button id="menuForceStop" class="danger-item" data-i18n="btn.menuForceStop">已断强电 · 强制急停</button>
       </div>
     </div>
+    <div class="save-group" id="saveGroup" data-i18n-title="save.groupTitle" title="勾选后停机时对应设备才会落盘导出数据；不勾则秒停零等待">
+      <span class="save-lbl" data-i18n="save.label">存盘</span>
+      <label class="chk-pill"><input type="checkbox" id="chkSaveSg" checked><span data-i18n="save.sg">SG</span></label>
+      <label class="chk-pill"><input type="checkbox" id="chkSaveDyn" checked><span data-i18n="save.dyn">扭矩</span></label>
+      <label class="chk-pill"><input type="checkbox" id="chkSaveScope"><span data-i18n="save.scope">示波器</span></label>
+    </div>
   </div>
 
+  <!-- 监控分屏模式 -->
   <div class="tb-group">
-    <div class="seg-pill">
-      <button id="live" class="active" data-i18n="btn.live">实时</button>
-      <button id="replay" data-i18n="btn.replay">回放</button>
+    <div class="seg-pill" id="layoutBar" title="监控多画面分屏模式（双击任意画面可瞬间全屏放大/退回）">
+      <button id="btnLay1x1" data-layout="1x1" title="单屏全屏 1×1">▢ 1×1</button>
+      <button id="btnLay2x2" data-layout="2x2" class="active" title="四分屏 2×2">⊞ 2×2</button>
+      <button id="btnLay1p5" data-layout="1p5" title="主副屏 1大5小">◰ 1+5</button>
+      <button id="btnLay3x3" data-layout="3x3" title="九宫格 3×3">▦ 3×3</button>
+    </div>
+  </div>
+
+  <!-- 自定义时间窗 -->
+  <div class="tb-group">
+    <div class="timewin-wrap" id="timeWinBar" title="波形时间窗：可自定义滚动秒数（如 3 / 6 / 20 s）或切换全景全程">
+      <div class="seg-pill seg-sm">
+        <button id="btnWinRoll" class="active" data-i18n="win.roll">滚动</button>
+        <button id="btnWinFull" data-i18n="win.full">全程</button>
+      </div>
+      <input id="timeWinSec" class="win-inp" type="number" min="0.5" max="3600" step="0.5" value="5" title="自定义滚动时间窗秒数">
+      <span class="win-unit">s</span>
     </div>
     <button id="cursor" class="pill-btn" data-i18n="btn.cursors" data-i18n-title="btn.cursorsTitle">游标</button>
     <button id="fit" class="pill-btn" data-i18n="btn.fit" data-i18n-title="btn.fitTitle">复位</button>
-    <button id="btnAddCard" class="pill-btn btn-accent" data-i18n="top.addCard" data-i18n-title="top.addCardTitle">+ 添加卡片</button>
   </div>
 
   <div class="grow"></div>
 
   <div class="tb-right">
+    <div class="seg-pill seg-sm">
+      <button id="live" class="active" data-i18n="btn.live">实时</button>
+      <button id="replay" data-i18n="btn.replay">回放</button>
+    </div>
     <div class="settings-wrap">
-      <button id="settingsBtn" class="pill-btn" data-i18n-title="top.settingsTitle" title="语言、主题与全局首选项">⚙ <span data-i18n="top.settings">设置</span> ▾</button>
+      <button id="settingsBtn" class="pill-btn" data-i18n-title="top.settingsTitle" title="语言、主题、刷新率与外设设置">⚙ <span data-i18n="top.settings">设置</span> ▾</button>
       <div id="settingsMenu" class="pop-menu settings-menu" hidden>
         <div class="menu-sec" data-i18n="menu.langSec">语言 / Language</div>
         <button id="menuLangZh" class="menu-item"><span class="menu-chk" id="chkLangZh">✓</span><span>简体中文</span></button>
@@ -79,8 +104,12 @@
         <button id="menuThemeDark" class="menu-item"><span class="menu-chk" id="chkThemeDark">✓</span><span data-i18n="menu.themeDark">深色现代 (Dark)</span></button>
         <button id="menuThemeLight" class="menu-item"><span class="menu-chk" id="chkThemeLight"></span><span data-i18n="menu.themeLight">清爽亮色 (Light)</span></button>
         <hr class="menu-sep">
+        <div class="menu-sec" data-i18n="menu.fpsSec">波形刷新频率</div>
+        <button id="menuFpsVsync" class="menu-item"><span class="menu-chk" id="chkFpsVsync">✓</span><span data-i18n="menu.fpsVsync">默认跟随屏幕</span></button>
+        <button id="menuFps60" class="menu-item"><span class="menu-chk" id="chkFps60"></span><span data-i18n="menu.fps60">固定 60 Hz</span></button>
+        <hr class="menu-sep">
         <div class="menu-sec" data-i18n="menu.layoutSec">工作台与外设</div>
-        <button id="menuResetLayout" class="menu-item"><span class="menu-chk"></span><span data-i18n="menu.resetLayout">重置默认卡片布局</span></button>
+        <button id="menuResetLayout" class="menu-item"><span class="menu-chk"></span><span data-i18n="menu.resetLayout">恢复默认分屏配置</span></button>
         <button id="menuDaq" class="menu-item"><span class="menu-chk"></span><span data-i18n="menu.daq">外设与示波器设置…</span></button>
         <button id="menuOpenRun" class="menu-item"><span class="menu-chk"></span><span data-i18n="menu.openRun">打开历史批次…</span></button>
         <button id="menuFolder" class="menu-item"><span class="menu-chk"></span><span data-i18n="menu.folder">默认归档目录…</span></button>
@@ -91,18 +120,18 @@
   </div>
 </header>
 
-<!-- ========== 主工作区（可收起左侧变量栏 + 现代化 12 列 Bento 卡片画布 + 可折叠底部调参抽屉） ========== -->
+<!-- ========== 主工作区（可收起左侧栏 + HUD 状态条 + 监控分屏画布 + 防呆调参抽屉） ========== -->
 <div class="workbench" id="workbench">
   <aside class="dock-left" id="leftPane">
     <section class="side-card">
       <div class="side-head">
         <span data-i18n="dock.platforms">硬件与安全联锁</span>
-        <span id="modelTag" class="badge-blue">仿真</span>
+        <span id="modelTag" class="badge-blue">离线</span>
       </div>
       <div class="plat-list">
-        <div class="plat-row"><i id="ledTarget" class="led on"></i><span class="plat-name" data-i18n="plat.target">Speedgoat 目标机</span><small id="slrt">仿真器</small></div>
-        <div class="plat-row"><i id="ledDyn" class="led on"></i><span class="plat-name" data-i18n="plat.dyn">DYN-200 转矩仪</span><small id="dyn">仿真 100Hz</small></div>
-        <div class="plat-row"><i id="ledRtm" class="led on"></i><span class="plat-name" data-i18n="plat.rtm">R&amp;S RTM2054</span><small id="rtm">仿真 CH2/3/4</small></div>
+        <div class="plat-row"><i id="ledTarget" class="led"></i><span class="plat-name" data-i18n="plat.target">Speedgoat 目标机</span><small id="slrt">未连接</small></div>
+        <div class="plat-row"><i id="ledDyn" class="led"></i><span class="plat-name" data-i18n="plat.dyn">DYN-200 转矩仪</span><small id="dyn">未连接</small></div>
+        <div class="plat-row"><i id="ledRtm" class="led"></i><span class="plat-name" data-i18n="plat.rtm">R&amp;S RTM2054</span><small id="rtm">未启用</small></div>
       </div>
       <div class="safety-fields">
         <label class="sf-row"><span data-i18n="lbl.speedSafety">安全转速</span><select id="speed"></select></label>
@@ -118,8 +147,9 @@
           <button id="expSignals"><span data-i18n="dock.signals">信号</span> (<span id="sigCount">0</span>)</button>
         </div>
       </div>
-      <div class="box-search">
-        <input id="treeSearch" type="search" data-i18n-placeholder="plot.dragPlaceholder" placeholder="搜索子系统或按住信号拖到任意卡片..." autocomplete="off">
+      <div class="box-search box-search-row">
+        <input id="treeSearch" type="search" data-i18n-placeholder="plot.dragPlaceholder" placeholder="搜索或拖拽信号到自定义画面..." autocomplete="off">
+        <button id="btnLayerFilter" class="xs-btn active" title="默认仅显示算法层 CONTROL，点击可切换显示全部层级">仅 CONTROL</button>
       </div>
       <div class="tree-body" id="treeBody"></div>
     </section>
@@ -128,35 +158,43 @@
   <div class="splitter-v" id="splitV" title="拖动调整左侧宽度"></div>
 
   <div class="dock-main" id="rightCol">
-    <!-- 画布顶部轻量状态与游标条 -->
-    <div class="canvas-strip">
+    <!-- 顶部实时遥测 HUD 与游标条 -->
+    <div class="hud-strip">
       <i id="lamp" class="led"></i>
-      <span id="phase" class="pill">预览</span>
+      <span id="phase" class="pill">空闲</span>
       <span id="armBadge" class="pill pill-warn" hidden data-i18n="badge.armed">⏳ 已预约：≤100 rpm 自动停机</span>
-      <span id="appMetaText" class="meta-chip">内置仿真 · 2 参数</span>
+      <div class="hud-metrics">
+        <span class="hud-kv"><em data-i18n="hud.rpm">转速</em><strong id="hudRpm">—</strong><small>rpm</small><i id="hudSafeTag" class="safe-tag">—</i></span>
+        <span class="hud-kv"><em data-i18n="hud.torque">扭矩</em><strong id="hudTorque">—</strong><small>N·m</small></span>
+        <span class="hud-kv"><em data-i18n="hud.power">功率</em><strong id="hudPower">—</strong><small>W</small></span>
+        <span class="hud-kv"><em data-i18n="hud.time">时间</em><strong id="hudTime">0.00</strong><small>s</small></span>
+      </div>
+      <span id="appMetaText" class="meta-chip">未加载模型</span>
       <div class="strip-measure">
-        <label class="strip-lbl"><span data-i18n="lbl.channel">游标通道</span><select id="measureSeries"></select></label>
-        <span id="delta">右键任意卡片可编辑信号、量程或增删子波形；点击表盘上限数字可直接改量程；拖选波形同步缩放</span>
+        <label class="strip-lbl"><span data-i18n="lbl.channel">游标</span><select id="measureSeries"></select></label>
+        <span id="delta">双击任意画面全屏放大；点击曲线图例显隐单条曲线；拖拽画面标题可互换位置</span>
       </div>
     </div>
 
-    <!-- 12 列现代化可交互 Bento 卡片画布 -->
-    <main class="card-canvas" id="cardCanvas">
-      <div class="card-grid" id="cardGrid"></div>
+    <!-- 零滚动条满屏监控分屏容器（1×1 / 2×2 / 1大5小 / 3×3） -->
+    <main class="cctv-canvas" id="cardCanvas">
+      <div class="cctv-grid layout-2x2" id="cctvGrid"></div>
     </main>
 
     <div class="splitter-h" id="splitH" title="拖动调整调参抽屉高度"></div>
 
-    <!-- 底部可折叠参数标定抽屉 -->
+    <!-- 底部防呆参数抽屉（严格区分：免编译增益 / 仅停机工况配方 / 需Build的init.m配置） -->
     <section class="bottom-drawer" id="tablePane">
       <div class="drawer-head">
         <div class="mini-tabs">
-          <button id="tabPinned" class="active"><span data-i18n="tab.pinned">★ 常用调参</span> (<span id="pinCount">0</span>)</button>
+          <button id="tabGains" class="active"><span data-i18n="tab.gains">🟢 控制器调参</span> (<span id="gainCount">0</span>)</button>
+          <button id="tabRecipeOnline"><span data-i18n="tab.recipeOnline">🔵 工况配方（仅停机）</span> (<span id="recipeOnlineCount">0</span>)</button>
+          <button id="tabBuildCfg"><span data-i18n="tab.buildCfg">🟠 底层配置 (init.m·需Build)</span> (<span id="buildCfgCount">0</span>)</button>
           <button id="tabAll"><span data-i18n="tab.all">全部参数</span> (<span id="paramCount">0</span>)</button>
-          <button id="tabRecipe" data-i18n="tab.recipe">模型配方 (init.m)</button>
           <button id="tabLog" data-i18n="tab.syslog">系统日志</button>
         </div>
-        <input id="paramSearch" class="inline-search" type="search" data-i18n-placeholder="ph.paramSearch" placeholder="搜索参数名、子系统、PI 或数组..." autocomplete="off">
+        <button id="btnRunGainLock" class="xs-btn lock-btn locked" hidden title="运行中默认锁定调参防误触；点击解锁仅放开控制器增益，转速配方始终死锁">🔒 运行已锁</button>
+        <input id="paramSearch" class="inline-search" type="search" data-i18n-placeholder="ph.paramSearch" placeholder="搜索参数名、子系统或数组..." autocomplete="off">
         <div id="presets" class="presets"></div>
         <div class="grow"></div>
         <button id="readPinned" class="xs-btn" hidden data-i18n="btn.readTarget">回读目标机</button>
@@ -164,6 +202,7 @@
         <button id="reset" class="xs-btn" data-i18n="btn.reset">恢复初值</button>
         <button id="btnCollapseParams" class="xs-btn" data-i18n="btn.collapse">收起</button>
       </div>
+      <div id="lockBanner" class="lock-banner" hidden></div>
       <div class="grid-wrap" id="tableWrap">
         <table class="param-table" id="paramTable">
           <thead>
@@ -179,7 +218,17 @@
           </thead>
           <tbody id="paramBody"></tbody>
         </table>
-        <div id="recipeBody" class="recipe-table-wrap" hidden></div>
+        <table class="param-table" id="buildCfgTable" hidden>
+          <thead>
+            <tr>
+              <th class="col-name" data-i18n="col.varName">init.m 变量名</th>
+              <th class="col-def" data-i18n="col.curExpr">当前表达式</th>
+              <th class="col-val" data-i18n="col.editExpr">修改值（保存后将提示重新编译并加载）</th>
+              <th class="col-act" data-i18n="col.action">操作</th>
+            </tr>
+          </thead>
+          <tbody id="buildCfgBody"></tbody>
+        </table>
         <div id="sysLogBody" class="syslog-wrap" hidden></div>
       </div>
     </section>
@@ -188,141 +237,22 @@
 
 <!-- 底部状态栏 -->
 <footer class="statusbar">
-  <div id="log" role="status">就绪 · 右键任意卡片可自定义信号/量程，或点击「启动」体验仿真台架</div>
+  <div id="log" role="status">就绪 · 请选择或拖入 .slx 模型并点击「连接真机」</div>
   <div class="sb-right">
-    <span id="sbModel">Built-in PMSM</span>
+    <span id="sbModel">未选择模型</span>
     <span class="sb-sep">|</span>
-    <span>Ts = 100 μs (10 kHz)</span>
+    <span id="sbFps">刷新率: 跟随屏幕</span>
+    <span class="sb-sep">|</span>
+    <span>TargetPC1 · 192.168.7.1</span>
     <button id="retry" class="sb-btn err-btn" hidden data-i18n="btn.retryExport">重试导出</button>
   </div>
 </footer>
-
-<!-- 卡片右键 / 更多操作菜单 -->
-<div id="cardCtxMenu" class="pop-menu ctx-menu" hidden>
-  <button id="ctxEdit" class="menu-item" data-i18n="ctx.edit">✎ 编辑卡片内容与量程…</button>
-  <hr class="menu-sep">
-  <div class="menu-sec" data-i18n="ctx.typeSec">切换卡片形态</div>
-  <div class="ctx-pills">
-    <button id="ctxTypeGauge" data-i18n="ctx.typeGauge">圆弧表盘 (Gauge)</button>
-    <button id="ctxTypeStat" data-i18n="ctx.typeStat">数字趋势卡 (Stat)</button>
-    <button id="ctxTypePlot" data-i18n="ctx.typePlot">多曲线波形图 (Plot)</button>
-  </div>
-  <div class="menu-sec" data-i18n="ctx.widthSec">卡片宽度</div>
-  <div class="ctx-pills">
-    <button data-ctx-w="3" data-i18n="ctx.w3">1/4 宽</button>
-    <button data-ctx-w="4" data-i18n="ctx.w4">1/3 宽</button>
-    <button data-ctx-w="6" data-i18n="ctx.w6">1/2 半宽</button>
-    <button data-ctx-w="8" data-i18n="ctx.w8">2/3 宽</button>
-    <button data-ctx-w="12" data-i18n="ctx.w12">整行通栏</button>
-  </div>
-  <div class="menu-sec" data-i18n="ctx.heightSec">卡片高度</div>
-  <div class="ctx-pills">
-    <button data-ctx-h="sm" data-i18n="ctx.hSm">紧凑</button>
-    <button data-ctx-h="md" data-i18n="ctx.hMd">标准</button>
-    <button data-ctx-h="lg" data-i18n="ctx.hLg">加高</button>
-  </div>
-  <hr class="menu-sep">
-  <div class="ctx-row-2">
-    <button id="ctxMovePrev" data-i18n="ctx.movePrev">← 前移卡片</button>
-    <button id="ctxMoveNext" data-i18n="ctx.moveNext">→ 后移卡片</button>
-  </div>
-  <button id="ctxDup" class="menu-item" data-i18n="ctx.dup">❐ 复制此卡片</button>
-  <button id="ctxDel" class="menu-item danger-item" data-i18n="ctx.del">🗑 删除此卡片</button>
-</div>
-
-<!-- 弹窗：卡片配置编辑器（信号 / 量程 / 子波形 / 尺寸 / 配色） -->
-<dialog id="cardEditor" class="wide-dialog">
-  <button class="x" aria-label="关闭">×</button>
-  <h2 id="ceHeading" data-i18n="ce.titleEdit">编辑卡片</h2>
-  <div class="dlg-grid three">
-    <label><span data-i18n="ce.type">卡片形态</span>
-      <select id="ceType">
-        <option value="gauge" data-i18n="ctx.typeGauge">圆弧表盘 (Gauge)</option>
-        <option value="stat" data-i18n="ctx.typeStat">数字趋势卡 (Stat)</option>
-        <option value="plot" data-i18n="ctx.typePlot">多曲线波形图 (Plot)</option>
-      </select>
-    </label>
-    <label><span data-i18n="ce.name">卡片标题</span><input id="ceTitle" autocomplete="off"></label>
-    <label><span data-i18n="ce.unit">单位</span><input id="ceUnit" autocomplete="off" placeholder="rpm / N·m / A"></label>
-  </div>
-  <div class="dlg-grid three">
-    <label><span data-i18n="ce.width">卡片宽度</span>
-      <select id="ceSpan">
-        <option value="3" data-i18n="ctx.w3">1/4 宽</option>
-        <option value="4" data-i18n="ctx.w4">1/3 宽</option>
-        <option value="6" data-i18n="ctx.w6">1/2 半宽</option>
-        <option value="8" data-i18n="ctx.w8">2/3 宽</option>
-        <option value="12" data-i18n="ctx.w12">整行通栏</option>
-      </select>
-    </label>
-    <label><span data-i18n="ce.height">卡片高度</span>
-      <select id="ceHeight">
-        <option value="sm" data-i18n="ctx.hSm">紧凑</option>
-        <option value="md" data-i18n="ctx.hMd">标准</option>
-        <option value="lg" data-i18n="ctx.hLg">加高</option>
-      </select>
-    </label>
-    <label><span data-i18n="ce.color">主题色</span>
-      <select id="ceColor">
-        <option value="#3b82f6">工程蓝 #3b82f6</option>
-        <option value="#10b981">安全绿 #10b981</option>
-        <option value="#f59e0b">琥珀橙 #f59e0b</option>
-        <option value="#ef4444">警示红 #ef4444</option>
-        <option value="#8b5cf6">星云紫 #8b5cf6</option>
-        <option value="#06b6d4">青空蓝 #06b6d4</option>
-      </select>
-    </label>
-  </div>
-
-  <!-- 表盘 / 数字卡专属字段 -->
-  <div id="ceSingleSec">
-    <div class="dlg-grid">
-      <label><span data-i18n="ce.signal">绑定数据源（信号）</span><select id="ceSignal"></select></label>
-      <label><span data-i18n="ce.decimals">小数位数</span>
-        <select id="ceDecimals">
-          <option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option>
-        </select>
-      </label>
-    </div>
-    <div class="dlg-grid three" id="ceGaugeRangeRow">
-      <label><span data-i18n="ce.min">量程下限 (Min)</span><input id="ceMin" type="number" step="any"></label>
-      <label><span data-i18n="ce.max">量程上限 (Max)</span><input id="ceMax" type="number" step="any"></label>
-      <label><span data-i18n="ce.safe">安全绿区上限</span><input id="ceSafe" type="number" step="any" placeholder="留空不显示"></label>
-    </div>
-  </div>
-
-  <!-- 波形卡专属字段 -->
-  <div id="cePlotSec" hidden>
-    <div class="dlg-grid three">
-      <label><span data-i18n="ce.yMode">纵轴模式</span>
-        <select id="ceYMode">
-          <option value="auto" data-i18n="ce.yAuto">自动缩放 (Auto)</option>
-          <option value="manual" data-i18n="ce.yManual">手动量程</option>
-        </select>
-      </label>
-      <label><span data-i18n="ce.yMin">Y 轴下限</span><input id="ceYMin" type="number" step="any"></label>
-      <label><span data-i18n="ce.yMax">Y 轴上限</span><input id="ceYMax" type="number" step="any"></label>
-    </div>
-    <div class="subhead">
-      <h3 data-i18n="ce.tracesTitle">子波形通道列表（同图多曲线叠加）</h3>
-      <button id="ceAddTrace" type="button" class="xs-btn" data-i18n="ce.addTrace">+ 添加子波形</button>
-    </div>
-    <div id="ceTracesList" class="traces-editor"></div>
-  </div>
-
-  <div class="actions">
-    <button id="ceDelete" type="button" class="red" data-i18n="ce.delete">删除卡片</button>
-    <div class="grow"></div>
-    <button type="button" class="x" data-i18n="actDlg.cancel">取消</button>
-    <button id="ceSave" type="button" class="primary" data-i18n="ce.save">保存应用</button>
-  </div>
-</dialog>
 
 <!-- 外部 .slx 文件拖放遮罩 -->
 <div id="dropOverlay" class="drop-overlay" hidden>
   <div class="drop-box">
     <strong data-i18n="drop.title">释放鼠标加载 Simulink 模型 (.slx)</strong>
-    <span data-i18n="drop.desc">自动解析子系统层级树、全量 BIO 信号、PT 可调参数及 .slx / init.m 真实初值</span>
+    <span data-i18n="drop.desc">自动解析子系统层级树、TestPoint 观测信号、PT 参数与 init.m 编译配置</span>
   </div>
 </div>
 
@@ -333,13 +263,13 @@
     <img src="mark.svg" alt="" width="36" height="36">
     <div>
       <h2 data-i18n="app.title">Speedgoat 上位机</h2>
-      <small data-i18n="author.sub">v0.5.0 · 现代卡片式半实物电机台架上位机</small>
+      <small data-i18n="author.sub">v0.6.0 · 监控分屏式真机半实物台架上位机</small>
     </div>
   </div>
   <dl>
     <dt data-i18n="author.author">作者</dt><dd>高晨皓</dd>
     <dt data-i18n="author.created">创建日期</dt><dd>2026-12-24</dd>
-    <dt data-i18n="author.updated">更新日期</dt><dd>2026-12-24</dd>
+    <dt data-i18n="author.updated">更新日期</dt><dd>2026-12-25</dd>
   </dl>
 </dialog>
 
@@ -360,7 +290,7 @@
   <button class="x" aria-label="关闭">×</button>
   <h2 data-i18n="daqDlg.title">外设与示波器采集设置</h2>
   <div class="subhead">
-    <h3 data-i18n="daqDlg.dynTitle">DYN-200 转矩仪 · 被动只读 8N1</h3>
+    <h3 data-i18n="daqDlg.dynTitle">DYN-200 转矩仪 · 被动只读 8N1（连上即实时显示）</h3>
     <button id="refreshPorts" class="xs-btn" data-i18n="daqDlg.refresh">刷新串口</button>
   </div>
   <div class="dlg-grid three">
@@ -373,12 +303,12 @@
     <label><span data-i18n="daqDlg.sd">转速小数位</span><select id="sd"></select></label>
   </div>
   <div class="subhead">
-    <h3 data-i18n="daqDlg.rtmTitle">R&amp;S RTM2054 示波器 · Raw TCP 5025</h3>
+    <h3 data-i18n="daqDlg.rtmTitle">R&amp;S RTM2054 示波器 · Raw TCP 5025（用于高频开关纹波存盘）</h3>
     <small id="trigHint">已选 CH2/3/4 · 闲置触发源：CH1 (15 V)</small>
   </div>
   <div class="dlg-grid">
     <label><span data-i18n="daqDlg.addr">示波器地址 (IP:Port)</span><input id="scopeAddr" value="192.168.8.2:5025" spellcheck="false"></label>
-    <label class="agree inline-agree"><input type="checkbox" id="autoScope"><span data-i18n="daqDlg.autoScope">启用自动跟随（测零 · *TRG · 读回）</span></label>
+    <label class="agree inline-agree"><input type="checkbox" id="autoScope"><span data-i18n="daqDlg.autoScope">启用示波器停机存盘（测零 · *TRG · 读回）</span></label>
   </div>
   <div class="ch-grid">
     <div class="ch-cell"><label><input type="checkbox" id="en1"> CH1</label><select id="ch1"></select></div>
@@ -386,7 +316,7 @@
     <div class="ch-cell"><label><input type="checkbox" id="en3" checked> CH3</label><select id="ch3"></select></div>
     <div class="ch-cell"><label><input type="checkbox" id="en4" checked> CH4</label><select id="ch4"></select></div>
   </div>
-  <p class="note-sm" data-i18n="daqDlg.note">启用 1–3 个通道（默认 CH2/3/4，强制 DCL 1 MΩ、20 MHz 带宽、2.5 A/div），自动留出 1 个未启用通道作 15 V 触发源。</p>
+  <p class="note-sm" data-i18n="daqDlg.note">启用 1–3 个通道（默认 CH2/3/4，强制 DCL 1 MΩ、20 MHz 带宽、2.5 A/div），自动留出 1 个未启用通道作 15 V 触发源。实时六相电流由 Speedgoat 直接提供。</p>
   <div class="actions"><button class="x" data-i18n="actDlg.cancel">取消</button><button id="apply" class="primary" data-i18n="daqDlg.apply">应用配置</button></div>
 </dialog>
 
@@ -394,7 +324,7 @@
 <dialog id="presetDialog">
   <button class="x" aria-label="关闭">×</button>
   <h2 data-i18n="presetDlg.title">保存参数预设</h2>
-  <p data-i18n="presetDlg.desc">将当前全部「★ 常用调参」参数值保存为命名预设，方便一键切换对比。</p>
+  <p data-i18n="presetDlg.desc">将当前全部「控制器调参」数值保存为命名预设，方便一键切换对比。</p>
   <label><span data-i18n="presetDlg.name">预设名称</span><input id="presetName" data-i18n-placeholder="presetDlg.ph" placeholder="例如：M2_LESO 或 速度环高增益" autocomplete="off"></label>
   <div class="actions"><button class="x" data-i18n="actDlg.cancel">取消</button><button id="savePresetOk" class="primary" data-i18n="presetDlg.save">保存预设</button></div>
 </dialog>
@@ -409,7 +339,7 @@
   <div class="actions"><button class="x" data-i18n="updDlg.later">稍后</button><button class="primary" id="install" data-i18n="updDlg.install">立即更新并重启</button></div>
 </dialog>
 
-<!-- 弹窗：通用确认 -->
+<!-- 弹窗：通用确认（含修改 init.m 后的 Build 提醒、上电快速 Load 提醒） -->
 <dialog id="action">
   <h2 id="title"></h2>
   <p id="description"></p>

@@ -11,15 +11,12 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
 const MATLAB: &str = r"C:\Program Files\Polyspace\R2019a\bin\matlab.exe";
-const DRIVER: [(&str, &str); 6] = [
+const DRIVER: [(&str, &str); 5] = [
     (
         "sg_daemon.m",
         include_str!("../../matlab_driver/sg_daemon.m"),
-    ),
-    (
-        "sg_mock_target.m",
-        include_str!("../../matlab_driver/sg_mock_target.m"),
     ),
     (
         "sg_parse_model_meta.m",
@@ -38,6 +35,7 @@ const DRIVER: [(&str, &str); 6] = [
         include_str!("../../matlab_driver/sg_unpack_irq.m"),
     ),
 ];
+
 pub struct Bridge {
     child: Child,
     socket: TcpStream,
@@ -46,20 +44,21 @@ pub struct Bridge {
     pending: VecDeque<Value>,
     id: u64,
 }
+
 fn session() -> Res<String> {
     #[link(name = "bcrypt")]
     extern "system" {
         fn BCryptGenRandom(h: usize, buf: *mut u8, len: u32, flags: u32) -> i32;
     }
     let mut bytes = [0u8; 24];
-    // The system provider writes exactly the supplied buffer length.
     if unsafe { BCryptGenRandom(0, bytes.as_mut_ptr(), bytes.len() as u32, 2) } != 0 {
         return Err("会话初始化失败".into());
     }
     Ok(bytes.iter().map(|x| format!("{x:02x}")).collect())
 }
+
 impl Bridge {
-    pub fn connect(mock: bool) -> Res<Self> {
+    pub fn connect() -> Res<Self> {
         let token = session()?;
         let dir = std::env::temp_dir().join(format!(
             "SGHost-{}-{}",
@@ -75,10 +74,9 @@ impl Bridge {
             .map_err(|e| e.to_string())?
             .port();
         let call = format!(
-            "cd('{}');sg_daemon({},'{}')",
+            "cd('{}');sg_daemon({})",
             dir.to_string_lossy().replace('\'', "''"),
-            port,
-            if mock { "mock" } else { "real" }
+            port
         );
         let log = fs::File::create(dir.join("daemon.log")).map_err(|e| e.to_string())?;
         let mut child = Command::new(MATLAB)
@@ -104,7 +102,7 @@ impl Bridge {
             {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("R2019a 启动失败 · {}\\daemon.log", dir.display()));
+                return Err(format!("R2019a 启动或连接 TargetPC1 失败 · {}\\daemon.log", dir.display()));
             }
             thread::sleep(Duration::from_millis(100));
         };
@@ -132,11 +130,13 @@ impl Bridge {
         b.call("ping", json!({}))?;
         Ok(b)
     }
+
     pub fn poll(&mut self) -> Option<Value> {
         self.pending
             .pop_front()
             .or_else(|| self.events.try_recv().ok())
     }
+
     pub fn call(&mut self, cmd: &str, mut q: Value) -> Res<Value> {
         self.id += 1;
         q["token"] = json!(self.token);
@@ -165,6 +165,7 @@ impl Bridge {
             }
         }
     }
+
     pub fn shutdown(&mut self) -> Res<()> {
         let _ = self.call("shutdown", json!({}));
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -179,6 +180,7 @@ impl Bridge {
         Ok(())
     }
 }
+
 impl Drop for Bridge {
     fn drop(&mut self) {
         let _ = self.socket.shutdown(std::net::Shutdown::Both);

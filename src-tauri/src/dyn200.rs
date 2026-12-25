@@ -203,6 +203,7 @@ impl Recorder {
         Ok(count)
     }
 }
+#[cfg(test)]
 pub fn frame(torque: f64, rpm: f64) -> Vec<u8> {
     let mut b = ((torque * 100.).round() as i32).to_be_bytes()[1..].to_vec();
     b.extend_from_slice(&((rpm.abs() * 10.).round() as u32).to_be_bytes()[1..]);
