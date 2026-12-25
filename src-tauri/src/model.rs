@@ -163,12 +163,16 @@ pub fn scan(root: Option<&Path>) -> Vec<ModelItem> {
     items.retain(|it| seen.insert(it.path.to_lowercase()));
     items.sort_by(|a, b| {
         let rank = |name: &str| {
-            if name.eq_ignore_ascii_case("test_demo") {
+            if name.eq_ignore_ascii_case("normal_demo") {
                 0
-            } else if name.contains("host_demo") {
+            } else if name.eq_ignore_ascii_case("ft_demo") {
                 1
-            } else {
+            } else if name.eq_ignore_ascii_case("test_demo") {
                 2
+            } else if name.contains("host_demo") {
+                3
+            } else {
+                4
             }
         };
         rank(&a.name)
@@ -958,6 +962,7 @@ pub fn update_init_var(slx_file: &Path, var_name: &str, new_expr: &str) -> Res<M
 #[test]
 fn slrt_build_and_uncompiled_renamed_model() {
     let dir = crate::test_dir("slrt_build_layout");
+    let _ = fs::remove_dir_all(&dir);
     let build = dir.join("slrt_build");
     fs::create_dir_all(&build).unwrap();
     let slx = dir.join("custom_smc.slx");

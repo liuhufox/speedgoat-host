@@ -28,7 +28,7 @@
 
   <!-- 模型与编译加载 -->
   <div class="tb-group tb-model">
-    <select id="modelList" class="pill-sel model-sel" data-tip="切换已扫描到的本地 Simulink 模型（默认优先 test_demo）"></select>
+    <select id="modelList" class="pill-sel model-sel" data-tip="切换已扫描到的本地 Simulink 模型（默认优先 normal_demo / ft_demo）"></select>
     <button id="open" class="pill-btn" data-i18n="btn.openSlx" data-tip="从本机选择 .slx 模型（也可直接把 .slx 拖进窗口）">打开</button>
     <div class="split-wrap">
       <button id="build" class="pill-btn" data-tip="后台无弹窗运行 init.m、编译 .slx 并下载至 TargetPC1">
@@ -294,7 +294,7 @@
     <h3 data-i18n="helpDlg.flowTitle">2. 6 步标准实验流程</h3>
     <ol class="help-list">
       <li data-i18n="helpDlg.s1">给强电/弱电与 Speedgoat 目标机上电，左侧选好 DYN-200 串口，点击顶栏「连接」。</li>
-      <li data-i18n="helpDlg.s2">点击「打开」或直接把 test_demo.slx 拖进窗口，软件自动解析子系统、参数与 TestPoint 信号。</li>
+      <li data-i18n="helpDlg.s2">点击「打开」或直接把 normal_demo.slx / ft_demo.slx（或自定义改名后的 .slx）拖进窗口，软件自动解析子系统、参数与 TestPoint 信号。</li>
       <li data-i18n="helpDlg.s3">首次或修改 init.m / 模型后点「编译并加载」；若已有最新 .mldatx，可在下拉菜单选「快速加载（3 秒）」。</li>
       <li data-i18n="helpDlg.s4">在底部「工况配方」设好目标转速，在顶栏「存盘」按需勾选 SG / 扭矩 / 示波器（不勾则仅看波形、秒停不落盘）。</li>
       <li data-i18n="helpDlg.s5">点击「▶ 启动」开始实时实验；可在多画面分屏观察波形，必要时解锁「运行已锁」微调控制器增益。</li>
@@ -319,7 +319,7 @@
     <img src="mark.svg" alt="" width="36" height="36">
     <div>
       <h2 data-i18n="app.title">Speedgoat 上位机</h2>
-      <small data-i18n="author.sub">v0.6.3 · 无边框监控分屏式半实物台架上位机</small>
+      <small data-i18n="author.sub">v0.6.4 · 无边框监控分屏式半实物台架上位机</small>
     </div>
   </div>
   <dl>

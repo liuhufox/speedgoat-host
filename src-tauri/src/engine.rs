@@ -129,6 +129,10 @@ fn is_allowed_running_gain(block: &str, name: &str, scalar_only: bool) -> bool {
         "kp_spd"
             | "ki_spd"
             | "motion_ff_enable"
+            | "kp_id"
+            | "ki_id"
+            | "kp_iq"
+            | "ki_iq"
             | "kd_mpcc"
             | "kq_mpcc"
             | "kff_mpcc"
@@ -575,6 +579,8 @@ pub type Shared = Arc<Mutex<Host>>;
 #[cfg(test)]
 #[test]
 fn running_gain_allows_custom_student_algo_blocks_safety() {
+    assert!(is_allowed_running_gain("CONTROL/CURRENT_LOOP/kp_id", "Value", true));
+    assert!(is_allowed_running_gain("CONTROL/CURRENT_LOOP/ki_iq", "Value", true));
     assert!(is_allowed_running_gain("CONTROL/CURRENT_LOOP/SMC/c_smc", "Value", true));
     assert!(is_allowed_running_gain("CONTROL/SPEED_LOOP/k_mptc", "Gain", true));
     assert!(!is_allowed_running_gain("CONTROL/CURRENT_LOOP/SMC/c_smc", "Value", false));

@@ -169,7 +169,7 @@ window.SG_I18N = {
     "drop.title": "释放鼠标加载 Simulink 模型 (.slx)",
     "drop.desc": "自动解析子系统层级树、TestPoint 观测信号、PT 参数与 init.m 编译配置",
 
-    "author.sub": "v0.6.3 · 无边框监控分屏式半实物台架上位机",
+    "author.sub": "v0.6.4 · 无边框监控分屏式半实物台架上位机",
     "author.author": "作者",
     "author.created": "创建日期",
     "author.updated": "更新日期",
@@ -207,7 +207,7 @@ window.SG_I18N = {
     "actDlg.cancel": "取消",
     "actDlg.ok": "确认",
 
-    "log.upToDate": "当前已是最新版本 (v0.6.3)",
+    "log.upToDate": "当前已是最新版本 (v0.6.4)",
     "log.langSwitched": "界面语言已切换为：简体中文",
     "log.layoutReset": "已恢复默认监控分屏配置",
     "helpDlg.title": "帮助与原理说明",
@@ -215,7 +215,7 @@ window.SG_I18N = {
     "helpDlg.archBody": "• 本软件采用 Rust + Tauri v2 编写（体积轻量、零多余内存），界面层直接替代 MATLAB 自带的 Simulink Real-Time Explorer（slrtexplr）以及过去分散的 AA / BB / CC 手动脚本。\n• 点击「连接」后，软件在后台无弹窗静默拉起本机 MATLAB R2019a 的官方 slrt 实时引擎，通过标准以太网（192.168.7.1）控制 Speedgoat TargetPC1：包括自动运行 init.m、编译 .slx、下载 .mldatx、在线读写参数、10 kHz File Scope 自动拉取转 .mat。\n• 同时内置 DYN-200 扭矩仪串口实时解码（选好 COM 口即出数）与 R&S RTM2054 示波器网口（192.168.8.2:5025）自动测零、*TRG 触发与读回，全部数据统一归档到模型目录 ./file_scopes/<时间戳>_<模型名>/。",
     "helpDlg.flowTitle": "2. 6 步标准实验流程",
     "helpDlg.s1": "给强电/弱电与 Speedgoat 目标机上电，左侧选好 DYN-200 串口，点击顶栏「连接」。",
-    "helpDlg.s2": "点击「打开」或直接把 test_demo.slx 拖进窗口，软件自动解析子系统、参数与 TestPoint 信号。",
+    "helpDlg.s2": "点击「打开」或直接把 normal_demo.slx / ft_demo.slx（或自定义改名后的 .slx）拖进窗口，软件自动解析子系统、参数与 TestPoint 信号。",
     "helpDlg.s3": "首次或修改 init.m / 模型后点「编译并加载」；若已有最新 .mldatx，可在下拉菜单选「快速加载（3 秒）」。",
     "helpDlg.s4": "在底部「工况配方」设好目标转速，在顶栏「存盘」按需勾选 SG / 扭矩 / 示波器（不勾则仅看波形、秒停不落盘）。",
     "helpDlg.s5": "点击「▶ 启动」开始实时实验；可在多画面分屏观察波形，必要时解锁「运行已锁」微调控制器增益。",
@@ -394,7 +394,7 @@ window.SG_I18N = {
     "drop.title": "Drop Simulink Model (.slx)",
     "drop.desc": "Auto-parses subsystems, TestPoint signals, PT parameters & init.m",
 
-    "author.sub": "v0.6.3 · Frameless CCTV Multi-View Real-Time HIL Host",
+    "author.sub": "v0.6.4 · Frameless CCTV Multi-View Real-Time HIL Host",
     "author.author": "Author",
     "author.created": "Created",
     "author.updated": "Updated",
@@ -432,7 +432,7 @@ window.SG_I18N = {
     "actDlg.cancel": "Cancel",
     "actDlg.ok": "Confirm",
 
-    "log.upToDate": "Already up to date (v0.6.3)",
+    "log.upToDate": "Already up to date (v0.6.4)",
     "log.langSwitched": "Language switched to English",
     "log.layoutReset": "Restored default multi-view layout",
     "helpDlg.title": "Help & Architecture",
@@ -440,7 +440,7 @@ window.SG_I18N = {
     "helpDlg.archBody": "• Built with Rust + Tauri v2, this lightweight host replaces MATLAB's built-in Simulink Real-Time Explorer (slrtexplr) and legacy AA/BB/CC scripts.\n• Clicking Connect silently launches local MATLAB R2019a's official slrt kernel in the background to control TargetPC1 (192.168.7.1): init.m execution, .slx build, .mldatx deploy, online tuning, and 10 kHz File Scope export.\n• It also integrates live DYN-200 torque serial decoding and on-demand R&S RTM2054 TCP (5025) capture, archiving all files under ./file_scopes/<timestamp>_<model>/.",
     "helpDlg.flowTitle": "2. 6-Step Experiment Workflow",
     "helpDlg.s1": "Power on the bench and TargetPC1, pick the DYN-200 COM port on the left, then click Connect.",
-    "helpDlg.s2": "Open or drop test_demo.slx into the window to parse subsystems, parameters, and TestPoint signals.",
+    "helpDlg.s2": "Open or drop normal_demo.slx / ft_demo.slx (or any renamed .slx) into the window to parse subsystems, parameters, and TestPoint signals.",
     "helpDlg.s3": "Click Build & Load (or Quick Load .mldatx in ~3 s if already built).",
     "helpDlg.s4": "Configure target speed in Recipe tab and check SG / Torque / Scope under Save as needed.",
     "helpDlg.s5": "Click Start to run; inspect live multi-view waveforms and optionally unlock gains for online tuning.",

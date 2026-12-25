@@ -191,7 +191,9 @@ const SUBSYSTEM_TIPS = {
   "SPEED_LOOP": "速度外环：由转速给定与实测转速经 PI 调节器生成 q 轴电流指令 iq_ref",
   "CURRENT_LOOP": "电流内环（10 kHz 中断）：执行 Clark/VSD 坐标变换、MPCC 预测控制与六相 SVPWM 调制",
   "STATE_MACHINE": "实验状态机与工况配方：控制目标转速曲线、启停序列与自动分段流程",
-  "VSD": "双三相矢量空间解耦（VSD）变换：将六相电流映射到 α-β / d-q 基波子空间与 x-y 谐波子空间",
+  "VSD": "双三相矢量空间解耦（VSD）/ 容错主 dq 投影变换：提取主转矩电流 id/iq 与谐波观测 ix/iy",
+  "PI_CURRENT": "主 dq 纯 PI 电流环：两个原生 Simulink 离散 PI 控制器，输出归一化电压指令",
+  "FT_PWM": "固定 b 相开路五健康相最小二范数 PWM 分配（FT-MN）：自动分配 5 路健康桥臂占空比",
   "MPCC": "无差拍 / 模型预测电流控制核心：计算 d-q 轴电压指令并抑制 x-y 谐波电流",
   "SVPWM": "双三相空间矢量脉宽调制：将电压指令转换为 6 路桥臂占空比 duty_a..w",
   "ADC": "IO131 模拟量采集与零漂校准：读取六相电流与母线电压",
@@ -208,6 +210,13 @@ const SUBSYSTEM_TIPS = {
 const PARAM_TIPS = {
   "kp_spd": "速度环比例增益 Kp（在线免编译微调，增大加快转速响应）",
   "ki_spd": "速度环积分增益 Ki（在线免编译微调，消除稳态转速静差）",
+  "kp_id": "d 轴电流环 PI 比例增益 Kp（按 Vdc/√3 归一化，默认 0.35，在线免编译微调）",
+  "ki_id": "d 轴电流环 PI 积分增益 Ki（按 Vdc/√3 归一化，默认 7，消除 d 轴稳态静差）",
+  "kp_iq": "q 轴电流环 PI 比例增益 Kp（按 Vdc/√3 归一化，默认 0.35，在线免编译微调）",
+  "ki_iq": "q 轴电流环 PI 积分增益 Ki（按 Vdc/√3 归一化，默认 7，消除 q 轴稳态静差）",
+  "ft_duty_min": "容错健康相占空比下限（默认 0.02）",
+  "ft_duty_max": "容错健康相占空比上限（默认 0.98）",
+  "ft_duty_margin": "容错电压分配边界缩放裕度（默认 0.95）",
   "P": "PI 调节器比例系数 P（在线免编译微调）",
   "I": "PI 调节器积分系数 I（在线免编译微调）",
   "kd_mpcc": "d 轴电流环比例/预测增益（在线免编译微调）",
@@ -1193,7 +1202,7 @@ function isGainParam(e) {
   if (list.includes(leaf) || list.includes(e.name)) return true;
   if ((/pi_speed$/i.test(e.block) && ["P", "I"].includes(e.name))
     || /ctrl_param/i.test(leaf)
-    || /^(kp_spd|ki_spd|motion_ff_enable|kd_mpcc|kq_mpcc|kff_mpcc|umax_ratio|ki_d|ki_q|ui_ratio)$/i.test(leaf)) {
+    || /^(kp_spd|ki_spd|motion_ff_enable|kp_id|ki_id|kp_iq|ki_iq|kd_mpcc|kq_mpcc|kff_mpcc|umax_ratio|ki_d|ki_q|ui_ratio)$/i.test(leaf)) {
     return true;
   }
   const b = (e.block || "").toLowerCase();
@@ -2229,7 +2238,9 @@ async function init() {
     }
     $("modelList").value = state.preview_model;
   } else {
-    const demoItem = scannedModels.find(m => m.name === "test_demo" && m.has_meta)
+    const demoItem = scannedModels.find(m => m.name === "normal_demo" && m.has_meta)
+      || scannedModels.find(m => m.name === "ft_demo" && m.has_meta)
+      || scannedModels.find(m => m.name === "test_demo" && m.has_meta)
       || scannedModels.find(m => m.name === "pmsm_speedgoat_host_demo" && m.has_meta)
       || scannedModels.find(m => m.has_meta);
     if (demoItem) {
