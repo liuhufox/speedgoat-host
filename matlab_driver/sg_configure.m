@@ -1,9 +1,13 @@
 function managed = sg_configure(tg, model, selected, managed)
-% Only replace file scopes created by this session.
-for id = managed
-    sc = getscope(tg, id);
-    assert(strcmpi(sc.Type, 'File') && startsWith(upper(sc.FileName), 'SGH'));
-    remscope(tg, id);
+% Only replace file scopes created by SpeedgoatHost (SGH*.DAT), including leftovers from prior sessions.
+existing = getscope(tg);
+for k = 1:numel(existing)
+    try
+        if strcmpi(char(existing(k).Type), 'File') && startsWith(upper(char(existing(k).FileName)), 'SGH')
+            remscope(tg, existing(k).ScopeId);
+        end
+    catch
+    end
 end
 managed = [];
 sets = {};

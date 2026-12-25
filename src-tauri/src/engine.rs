@@ -8,6 +8,7 @@ use crate::{
 use serde_json::{json, Value};
 use std::{
     fs,
+    io::Read,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -28,11 +29,15 @@ struct MeterState {
 struct Meter {
     state: Arc<Mutex<MeterState>>,
     quit: Arc<AtomicBool>,
+    worker: Option<thread::JoinHandle<()>>,
 }
 
 impl Drop for Meter {
     fn drop(&mut self) {
-        self.quit.store(true, Ordering::Release)
+        self.quit.store(true, Ordering::Release);
+        if let Some(h) = self.worker.take() {
+            let _ = h.join();
+        }
     }
 }
 
@@ -46,16 +51,14 @@ impl Meter {
             fault: None,
         }));
         let quit = Arc::new(AtomicBool::new(false));
-        let obj = Self {
-            state: state.clone(),
-            quit: quit.clone(),
-        };
-        thread::spawn(move || {
+        let st_bg = state.clone();
+        let quit_bg = quit.clone();
+        let handle = thread::spawn(move || {
             let mut buf = [0u8; 128];
-            while !quit.load(Ordering::Acquire) {
+            while !quit_bg.load(Ordering::Acquire) {
                 match serial.read(&mut buf) {
                     Ok(n) => {
-                        let mut st = state.lock().unwrap();
+                        let mut st = st_bg.lock().unwrap();
                         for s in st.decoder.feed(&buf[..n], epoch.elapsed().as_secs_f64()) {
                             st.rec.push(s.clone());
                             st.latest = Some(s)
@@ -63,13 +66,17 @@ impl Meter {
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
                     Err(e) => {
-                        state.lock().unwrap().fault = Some(e.to_string());
+                        st_bg.lock().unwrap().fault = Some(e.to_string());
                         break;
                     }
                 }
             }
         });
-        Ok(obj)
+        Ok(Self {
+            state,
+            quit,
+            worker: Some(handle),
+        })
     }
 }
 
@@ -191,9 +198,17 @@ impl Host {
         match cmd {
             "connect" => {
                 if self.bridge.is_none() {
-                    self.bridge = Some(Bridge::connect()?)
+                    self.bridge = Some(Bridge::connect()?);
                 }
-                self.rpc("status", q)
+                match self.rpc("status", q) {
+                    Ok(v) => Ok(v),
+                    Err(e) => {
+                        if let Some(mut b) = self.bridge.take() {
+                            let _ = b.shutdown();
+                        }
+                        Err(e)
+                    }
+                }
             }
             "disconnect" => {
                 if self.busy || self.round.is_some() {
@@ -203,7 +218,6 @@ impl Host {
                     let _ = b.shutdown();
                 }
                 self.bridge = None;
-                self.meter = None;
                 self.round = None;
                 self.busy = false;
                 Ok(json!(true))
@@ -613,6 +627,144 @@ fn running_gain_allows_custom_student_algo_blocks_safety() {
     assert!(!is_allowed_running_gain("CONTROL/STATE_MACHINE/EXP_SPEED_RPM", "Value", true));
     assert!(!is_allowed_running_gain("CONTROL/CURRENT_LOOP/Vdc", "Value", true));
     assert!(!is_allowed_running_gain("HARDWARE/PROTECT/I_MAX", "Value", true));
+}
+
+#[cfg(test)]
+#[test]
+#[ignore]
+fn live_bench_e2e_verify() {
+    let tmp = std::env::temp_dir().join("sg-live-verify");
+    let mut host = Host::new();
+
+    // 阶段 A：DYN-200 COM8 连续 5 轮开合压测（传感器上电时锁帧解码，总线静默时验证持续读取零错误 31）
+    let cfg = json!({"baud": 19200, "mode": 3, "td": 2, "sd": 1});
+    for cycle in 1..=5 {
+        host.command("meter", json!({"port": "COM8", "cfg": cfg}), tmp.clone())
+            .unwrap_or_else(|e| panic!("DYN-200 cycle {cycle} open failed: {e}"));
+        let t0 = Instant::now();
+        let mut got = None;
+        while t0.elapsed() < Duration::from_millis(350) {
+            if let Some(m) = &host.meter {
+                let st = m.state.lock().unwrap();
+                if let Some(f) = &st.fault {
+                    panic!("DYN-200 cycle {cycle} read fault: {f}");
+                }
+                if st.decoder.locked {
+                    if let Some(s) = &st.latest {
+                        got = Some((s.torque, s.rpm, s.power));
+                        break;
+                    }
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        if let Some((tq, rpm, pwr)) = got {
+            println!("LIVE_DYN200_CYCLE_{cycle}=OK_LOCKED torque={tq:.2}Nm rpm={rpm:.1} power={pwr:.1}W");
+        } else {
+            println!("LIVE_DYN200_CYCLE_{cycle}=OK_OPEN_ZERO_FAULT (RS485 bus silent)");
+        }
+        host.command("meter", json!({"port": "", "cfg": cfg}), tmp.clone())
+            .expect("DYN-200 disconnect failed");
+        thread::sleep(Duration::from_millis(100));
+    }
+
+    // 阶段 B：保持 DYN-200 在线，验证三设备独立性 + Speedgoat TargetPC1 控制面全链路（严禁 start_run）
+    host.command("meter", json!({"port": "COM8", "cfg": cfg}), tmp.clone())
+        .expect("DYN-200 cycle 6 open failed");
+    thread::sleep(Duration::from_millis(150));
+    if let Some(m) = &host.meter {
+        let st_m = m.state.lock().unwrap();
+        assert!(st_m.fault.is_none(), "DYN-200 cycle 6 fault: {:?}", st_m.fault);
+    }
+
+    let st = host
+        .command("connect", json!({}), tmp.clone())
+        .expect("TargetPC1 connect #1 failed");
+    println!("LIVE_SG_CONNECT_1={st}");
+    let mdl_path = r"C:\Users\18313\Desktop\Speedgoat_Kit\normal_demo\normal_demo.slx";
+    let ir = host
+        .command("inspect_model", json!({"path": mdl_path}), tmp.clone())
+        .expect("inspect_model failed");
+    println!("LIVE_SG_INSPECT=ok loaded={}", ir["loaded"]);
+    let lr = host
+        .command("load_app", json!({}), tmp.clone())
+        .expect("load_app failed");
+    println!("LIVE_SG_LOAD_APP={lr}");
+    assert_eq!(lr["loaded"], true);
+    assert_eq!(lr["target_app"], "normal_demo");
+    let pr = host
+        .command("get_params", json!({"indices": [1, 2, 3, 4, 5, 6]}), tmp.clone())
+        .expect("get_params failed");
+    println!("LIVE_SG_GET_PARAMS={pr}");
+    let v1 = pr["values"][0].clone();
+    let sp = host
+        .command("set_param", json!({"index": 1, "value": v1}), tmp.clone())
+        .expect("set_param round-trip failed");
+    assert_eq!(sp["verified"], true);
+    println!("LIVE_SG_SET_PARAM={sp}");
+    let tr = host
+        .command("set_stop_time", json!({"stop_time": 25.1}), tmp.clone())
+        .expect("set_stop_time failed");
+    println!("LIVE_SG_SET_STOP_TIME={tr}");
+    let sr = host
+        .rpc(
+            "configure_scopes",
+            json!({
+                "record_files": true,
+                "speed": "HARDWARE/BRIDGE/TELEMETRY_UNPACK/n_meas",
+                "tail": "",
+                "signals": ["HARDWARE/BRIDGE/TELEMETRY_UNPACK/n_meas", "HARDWARE/BRIDGE/TELEMETRY_UNPACK/iq_meas"]
+            }),
+        )
+        .expect("configure_scopes (record_files=true) failed");
+    println!("LIVE_SG_CONFIG_SCOPES={sr}");
+    let sr_off = host
+        .rpc(
+            "configure_scopes",
+            json!({
+                "record_files": false,
+                "speed": "HARDWARE/BRIDGE/TELEMETRY_UNPACK/n_meas",
+                "tail": "",
+                "signals": ["HARDWARE/BRIDGE/TELEMETRY_UNPACK/n_meas", "HARDWARE/BRIDGE/TELEMETRY_UNPACK/iq_meas"]
+            }),
+        )
+        .expect("configure_scopes (record_files=false) failed");
+    println!("LIVE_SG_CLEAR_SCOPES={sr_off}");
+    host.command("disconnect", json!({}), tmp.clone())
+        .expect("TargetPC1 disconnect #1 failed");
+    println!("LIVE_SG_DISCONNECT_1=OK");
+
+    // 验证断开 TargetPC1 后 DYN-200 仍然独立在线且零错误
+    {
+        let m = host
+            .meter
+            .as_ref()
+            .expect("DYN-200 was unexpectedly dropped on TargetPC1 disconnect");
+        let st_m = m.state.lock().unwrap();
+        assert!(st_m.fault.is_none(), "DYN-200 faulted: {:?}", st_m.fault);
+        println!("LIVE_DYN200_INDEPENDENT_AFTER_SG_DISCONNECT=OK locked={}", st_m.decoder.locked);
+    }
+    host.command("meter", json!({"port": "", "cfg": cfg}), tmp.clone())
+        .expect("DYN-200 final disconnect failed");
+
+    // 阶段 C：TargetPC1 已加载 normal_demo (stopped 状态) 二次重连测试
+    let st2 = host
+        .command("connect", json!({}), tmp.clone())
+        .expect("TargetPC1 connect #2 failed");
+    println!("LIVE_SG_CONNECT_2={st2}");
+    assert_eq!(st2["target_app"], "normal_demo");
+    let ir2 = host
+        .command("inspect_model", json!({"path": mdl_path}), tmp.clone())
+        .expect("inspect_model #2 failed");
+    assert_eq!(ir2["loaded"], true);
+    let pr2 = host
+        .command("get_params", json!({"indices": [1, 2]}), tmp.clone())
+        .expect("get_params #2 failed");
+    println!("LIVE_SG_GET_PARAMS_2={pr2}");
+    host.command("disconnect", json!({}), tmp.clone())
+        .expect("TargetPC1 disconnect #2 failed");
+    println!("LIVE_SG_DISCONNECT_2=OK");
+    println!("ALL_LIVE_BENCH_TESTS_PASSED=TRUE");
 }
 
 pub fn start(host: Shared, app: tauri::AppHandle) {

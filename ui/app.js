@@ -2129,6 +2129,11 @@ on("connect", () => work(async () => {
         try {
           const ir = await request("inspect_model", { path });
           loaded = !!ir?.loaded;
+          if (loaded) {
+            const ids = (model.params || []).filter(e => isGainParam(e) || isRecipeParam(e)).map(e => e.id);
+            if (ids.length) await readParams(ids).catch(() => {});
+            syncRecipeCardFromModel();
+          }
         } catch (ie) {
           loaded = targetAppName === model.name;
           log("模型状态同步提示 · " + ie, true);

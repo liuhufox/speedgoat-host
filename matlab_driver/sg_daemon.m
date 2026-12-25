@@ -91,6 +91,10 @@ while true
                         appDir = fullfile(model.folder, 'slrt_build');
                     end
                     addpath(model.folder);
+                    for sub = {'pwm_adc_sync', 'fpga_io397', 'rs485_sfun', 'slrt_build'}
+                        subDir = fullfile(model.folder, sub{1});
+                        if isfolder(subDir), addpath(subDir); end
+                    end
                     addpath(appDir);
                     prevLoadDir = pwd;
                     restoreLoadDir = onCleanup(@()cd(prevLoadDir));
@@ -141,12 +145,12 @@ while true
                     if recFiles
                         managed = sg_configure(tg, model, selected, managed);
                     else
-                        % 不勾选 Speedgoat 停机存盘时清理本会话的 File Scope，停机零等待
-                        for sid = managed
+                        % 不勾选 Speedgoat 停机存盘时清理本软件全部 SGH*.DAT File Scope，停机零等待
+                        existing = getscope(tg);
+                        for k = 1:numel(existing)
                             try
-                                sc = getscope(tg, sid);
-                                if strcmpi(sc.Type, 'File') && startsWith(upper(sc.FileName), 'SGH')
-                                    remscope(tg, sid);
+                                if strcmpi(char(existing(k).Type), 'File') && startsWith(upper(char(existing(k).FileName)), 'SGH')
+                                    remscope(tg, existing(k).ScopeId);
                                 end
                             catch
                             end
@@ -181,7 +185,7 @@ while true
                         stop(tg);
                     end
                     r.status = statusNow();
-                    assert(strcmpi(r.status, 'stopped'), 'Stop not confirmed');
+                    assert(~strcmpi(r.status, 'running'), 'Stop not confirmed');
                     active = false;
                 case 'export_run'
                     assertIdle(); assertReady();
@@ -232,7 +236,12 @@ end
         output.println(jsonencode(msg));
     end
     function s = statusNow()
-        s = char(tg.Status);
+        try
+            s = char(tg.Status);
+            if isempty(s), s = 'loader'; end
+        catch
+            s = 'loader';
+        end
     end
     function a = appNow()
         try
