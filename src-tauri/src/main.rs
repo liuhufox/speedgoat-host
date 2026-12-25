@@ -112,9 +112,14 @@ fn open_folder(path: String) -> Res<()> {
 
 #[tauri::command]
 fn ports() -> Res<Vec<String>> {
-    serialport::available_ports()
-        .map(|p| p.into_iter().map(|s| s.port_name).collect())
-        .map_err(|e| e.to_string())
+    let mut list = serialport::available_ports().map_err(|e| e.to_string())?;
+    list.retain(|p| !matches!(p.port_type, serialport::SerialPortType::BluetoothPort));
+    list.sort_by_key(|p| match &p.port_type {
+        serialport::SerialPortType::UsbPort(_) => (0u8, p.port_name.clone()),
+        serialport::SerialPortType::PciPort => (1u8, p.port_name.clone()),
+        _ => (2u8, p.port_name.clone()),
+    });
+    Ok(list.into_iter().map(|s| s.port_name).collect())
 }
 
 #[tauri::command]

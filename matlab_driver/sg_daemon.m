@@ -258,7 +258,8 @@ end
         end
     end
     function assertIdle()
-        assert(~active && strcmpi(statusNow(), 'stopped'), 'Target is not stopped');
+        st = statusNow();
+        assert(~active && ~strcmpi(st, 'running'), ['Target is running (' st ')']);
     end
     function assertReady()
         assert(loaded, 'Load application first');

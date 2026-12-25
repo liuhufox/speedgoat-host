@@ -2110,26 +2110,41 @@ async function syncTargetAppStatus() {
 on("connect", () => work(async () => {
   if (connected) {
     if (running || saving) throw Error("运行或归档期间禁止断开连接，请先安全停机");
+    show("connectLabel", lang === "en" ? "Disconnecting…" : "断开中…");
     await request("disconnect");
     connected = loaded = running = saving = armedStop = false; targetAppName = ""; targetStopTime = null;
     log("已断开 Speedgoat TargetPC1");
   } else {
+    show("connectLabel", lang === "en" ? "Connecting…" : "连接中…");
     log("正在后台无弹窗启动 R2019a 并连接 TargetPC1 (192.168.7.1) …");
-    const r = await request("connect");
-    connected = true;
-    targetAppName = String(r?.target_app || "");
-    targetStopTime = Number.isFinite(r?.stop_time) && r.stop_time > 0 ? r.stop_time : null;
-    const isRun = /run/i.test(String(r?.status || ""));
-    running = isRun;
-    if (path && !isRun) {
-      const ir = await request("inspect_model", { path });
-      loaded = !!ir?.loaded;
-    } else {
-      loaded = !!path && targetAppName === model.name;
+    try {
+      const r = await request("connect");
+      connected = true;
+      targetAppName = String(r?.target_app || "");
+      targetStopTime = Number.isFinite(r?.stop_time) && r.stop_time > 0 ? r.stop_time : null;
+      const isRun = /run/i.test(String(r?.status || ""));
+      running = isRun;
+      sync();
+      if (path && !isRun) {
+        try {
+          const ir = await request("inspect_model", { path });
+          loaded = !!ir?.loaded;
+        } catch (ie) {
+          loaded = targetAppName === model.name;
+          log("模型状态同步提示 · " + ie, true);
+        }
+      } else {
+        loaded = !!path && targetAppName === model.name;
+      }
+      if (isRun) { locked = true; runGainLocked = true; setPhase("Running"); }
+      sync();
+      log(`TargetPC1 已连接 · 状态: ${r?.status || "stopped"} · 当前应用: ${targetAppName || "空"}`);
+      if (!isRun) setTimeout(() => safe(syncTargetAppStatus)(), 60);
+    } catch (e) {
+      log(String(e), true);
+      if (!$("action")?.open) await confirmAction("Speedgoat 目标机连接失败", String(e), "知道了");
+      return;
     }
-    if (isRun) { locked = true; runGainLocked = true; setPhase("Running"); }
-    log(`TargetPC1 已连接 · 状态: ${r?.status || "stopped"} · 当前应用: ${targetAppName || "空"}`);
-    if (!isRun) await syncTargetAppStatus();
   }
   renderTable();
 }));
@@ -2325,25 +2340,37 @@ if ($("inlinePort")) {
   $("inlinePort").onfocus = () => { if (!port && !running && !saving && !pending) fillPorts(); };
 }
 on("btnConnDyn", () => work(async () => {
-  if (port) {
-    await connectDynPort("", false);
-  } else {
-    const picked = $("inlinePort")?.value || "";
-    if (!picked) throw Error("未检测到可用 COM 口，请检查 DYN-200 USB 串口线后重试");
-    await connectDynPort(picked, false);
+  try {
+    if (port) {
+      await connectDynPort("", false);
+    } else {
+      const picked = $("inlinePort")?.value || "";
+      if (!picked) throw Error("未检测到可用 USB 串口，请检查 DYN-200 USB 串口线后重试");
+      show("btnConnDyn", lang === "en" ? "Connecting…" : "连接中…");
+      await connectDynPort(picked, false);
+    }
+  } catch (e) {
+    log(String(e), true);
+    if (!$("action")?.open) await confirmAction("DYN-200 扭矩传感器连接失败", `${e}\n\n若提示「错误 31 / 设备没有发挥作用」，请拔下 DYN-200 的 USB 串口线重插一次再试。`, "知道了");
   }
 }));
 on("btnConnRtm", () => work(async () => {
-  if (rtmConnected) {
-    rtmConnected = false;
-    sync();
-    log("已断开 RTM2054 示波器");
-  } else {
-    log(`正在检测 RTM2054 示波器 (${scopeAddr}) …`);
-    const r = await request("probe_scope", { addr: scopeAddr });
-    rtmConnected = true;
-    sync();
-    log(`RTM2054 示波器已连接 (${scopeAddr})${r?.idn ? ` · ${r.idn}` : ""}`);
+  try {
+    if (rtmConnected) {
+      rtmConnected = false;
+      sync();
+      log("已断开 RTM2054 示波器");
+    } else {
+      show("btnConnRtm", lang === "en" ? "Connecting…" : "连接中…");
+      log(`正在检测 RTM2054 示波器 (${scopeAddr}) …`);
+      const r = await request("probe_scope", { addr: scopeAddr });
+      rtmConnected = true;
+      sync();
+      log(`RTM2054 示波器已连接 (${scopeAddr})${r?.idn ? ` · ${r.idn}` : ""}`);
+    }
+  } catch (e) {
+    log(String(e), true);
+    if (!$("action")?.open) await confirmAction("RTM2054 示波器连接失败", String(e), "知道了");
   }
 }));
 const openDevices = async () => {
