@@ -40,6 +40,7 @@ pub struct Model {
     pub has_mldatx: bool,
     pub needs_rebuild: bool,
     pub init: Vec<(String, String)>,
+    pub init_comments: HashMap<String, String>,
     pub host_lists: HostLists,
 }
 
@@ -138,10 +139,17 @@ pub fn scan(root: Option<&Path>) -> Vec<ModelItem> {
     let mut seen = HashSet::new();
     items.retain(|it| seen.insert(it.path.to_lowercase()));
     items.sort_by(|a, b| {
-        let a_demo = a.name.contains("host_demo");
-        let b_demo = b.name.contains("host_demo");
-        b_demo
-            .cmp(&a_demo)
+        let rank = |name: &str| {
+            if name.eq_ignore_ascii_case("test_demo") {
+                0
+            } else if name.contains("host_demo") {
+                1
+            } else {
+                2
+            }
+        };
+        rank(&a.name)
+            .cmp(&rank(&b.name))
             .then_with(|| b.has_meta.cmp(&a.has_meta))
             .then_with(|| a.label.cmp(&b.label))
     });
@@ -580,9 +588,30 @@ pub fn read(file: &Path) -> Res<Model> {
     let init_text = String::from_utf8_lossy(&init_bytes);
 
     let mut init = Vec::new();
+    let mut init_comments: HashMap<String, String> = HashMap::new();
     let mut vars: HashMap<String, Vec<f64>> = HashMap::new();
+    let mut prev_comment: Option<String> = None;
     for l in init_text.lines() {
-        let Some((k, v)) = l.split('%').next().and_then(|s| s.split_once('=')) else {
+        let trimmed = l.trim();
+        if trimmed.is_empty() {
+            prev_comment = None;
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix('%') {
+            let c = rest.trim_start_matches(['%', '-', '=', ' ']).trim();
+            if !c.is_empty() && !trimmed.starts_with("%%") {
+                prev_comment = Some(c.to_owned());
+            } else {
+                prev_comment = None;
+            }
+            continue;
+        }
+        let (code_part, inline_comment) = match l.split_once('%') {
+            Some((a, b)) => (a, Some(b.trim().to_owned()).filter(|s| !s.is_empty())),
+            None => (l, None),
+        };
+        let Some((k, v)) = code_part.split_once('=') else {
+            prev_comment = None;
             continue;
         };
         let k = k.trim();
@@ -590,6 +619,7 @@ pub fn read(file: &Path) -> Res<Model> {
             || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
             || v.starts_with('=')
         {
+            prev_comment = None;
             continue;
         }
         let val_str = v.trim().trim_end_matches(';').trim().to_owned();
@@ -598,7 +628,11 @@ pub fn read(file: &Path) -> Res<Model> {
         }
         if !k.starts_with("HOST_") {
             init.push((k.to_owned(), val_str));
+            if let Some(note) = inline_comment.or_else(|| prev_comment.clone()) {
+                init_comments.insert(k.to_owned(), note);
+            }
         }
+        prev_comment = None;
     }
 
     let host_lists = HostLists {
@@ -651,6 +685,7 @@ pub fn read(file: &Path) -> Res<Model> {
         params,
         name,
         init,
+        init_comments,
         irq: has_irq_schema(dir),
         has_mldatx,
         needs_rebuild,

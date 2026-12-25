@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Speedgoat 上位机 v0.6.0 · 监控分屏式真机半实物台架工作台
+   Speedgoat 上位机 v0.6.2 · 无边框监控分屏式真机半实物台架工作台
    ========================================================================== */
 :root,[data-theme="dark"]{
   color-scheme:dark;
@@ -68,7 +68,8 @@
 
 *{box-sizing:border-box}
 html,body{height:100%;margin:0;overflow:hidden;user-select:none}
-body{display:flex;flex-direction:column;background:var(--bg);color:var(--text)}
+body{display:flex;flex-direction:column;background:var(--bg);color:var(--text);border:1px solid var(--edge)}
+body.is-max{border-width:0}
 .grow{flex:1}
 [hidden]{display:none!important}
 
@@ -84,12 +85,20 @@ button.primary{background:var(--accent);border-color:var(--accent);color:#fff;fo
 button.primary:hover:enabled{background:var(--accent-hi);border-color:var(--accent-hi)}
 button.red{background:var(--red);border-color:var(--red);color:#fff;font-weight:600}
 
-/* ========== 顶栏 ========== */
+/* ========== 无边框一体化顶栏（VS Code 风格） ========== */
 .topbar{
-  height:46px;flex:0 0 46px;display:flex;align-items:center;gap:5px;padding:0 9px;
+  height:44px;flex:0 0 44px;display:flex;align-items:center;gap:5px;padding:0 0 0 9px;
   background:var(--surface);border-bottom:1px solid var(--edge);
   position:relative;z-index:60;overflow:visible;
 }
+.drag-spacer{min-width:12px;height:100%}
+.win-ctrls{display:flex;align-items:stretch;height:100%;flex-shrink:0;margin-left:4px}
+.win-btn{
+  width:46px;height:100%;padding:0;border:0;border-radius:0;background:transparent;
+  color:var(--low);display:grid;place-items:center;transition:background .1s,color .1s;
+}
+.win-btn:hover:enabled{background:var(--hover);color:var(--text);border-color:transparent}
+.win-btn.win-close:hover:enabled{background:#e81123;color:#fff}
 .tb-left,.tb-right,.tb-group{display:flex;align-items:center;gap:4px;flex-shrink:0}
 .tb-group{padding-left:6px;border-left:1px solid var(--edge-soft)}
 .app-brand{display:flex;align-items:center;gap:6px;padding-right:2px}
@@ -172,15 +181,14 @@ button.red{background:var(--red);border-color:var(--red);color:#fff;font-weight:
   height:32px;flex:0 0 32px;display:flex;align-items:center;gap:6px;padding:0 10px;
   border-bottom:1px solid var(--edge-soft);font-size:12px;font-weight:600;
 }
-.plat-list{padding:6px 10px;display:flex;flex-direction:column;gap:5px}
-.plat-row{display:flex;align-items:center;gap:6px;font-size:11.5px}
+.plat-list{padding:7px 10px;display:flex;flex-direction:column;gap:6px}
+.plat-row{display:flex;align-items:center;gap:6px;font-size:11.5px;min-height:22px}
 .plat-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.plat-row small{color:var(--low);font:11px Consolas,monospace}
-.safety-fields{padding:5px 10px 8px;border-top:1px solid var(--edge-soft);display:flex;flex-direction:column;gap:5px}
-.sf-auto{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--low)}
-.sf-auto-val{flex:1;font:600 11px Consolas,monospace;color:var(--green);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.sf-auto-val.warn{color:var(--orange)}
-.safety-fields select{width:100%;height:24px;padding:0 6px;font-size:11px}
+.plat-row small{color:var(--low);font:11px Consolas,"Microsoft YaHei UI",monospace;white-space:nowrap}
+.inline-port-wrap{display:inline-flex;align-items:center;gap:3px;flex-shrink:0}
+.inline-port-sel{height:22px;padding:0 4px;font:11px Consolas,"Microsoft YaHei UI",monospace;max-width:78px;border-radius:5px}
+.xs-icon-btn{width:22px;height:22px;padding:0;border-radius:5px;display:grid;place-items:center;font-size:12px;color:var(--low);background:var(--input)}
+.xs-icon-btn:hover:enabled{color:var(--text);background:var(--hover)}
 
 .box-search{padding:6px 8px;border-bottom:1px solid var(--edge-soft)}
 .box-search-row{display:flex;gap:5px;align-items:center}
@@ -445,3 +453,19 @@ dialog dd{margin:0;font-weight:600}
 .note-sm{font-size:11px;color:var(--low);margin:0 0 12px}
 .actions{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
 progress{width:100%;height:8px}
+
+/* 帮助说明弹窗 */
+.help-dialog{max-width:640px}
+.help-sec{margin-bottom:12px;padding:10px 12px;background:var(--card);border:1px solid var(--edge-soft);border-radius:8px}
+.help-sec h3{margin:0 0 6px;font-size:12.5px;color:var(--accent-hi)}
+.help-sec p{margin:0;font-size:12px;line-height:1.6;color:var(--text);white-space:pre-line}
+.help-list{margin:0;padding-left:18px;font-size:12px;line-height:1.65;color:var(--text)}
+.help-list li{margin-bottom:3px}
+
+/* 即时悬浮注释气泡 */
+.sg-tip{
+  position:fixed;z-index:9999;pointer-events:none;max-width:340px;
+  padding:6px 10px;border-radius:7px;font-size:11.5px;line-height:1.5;
+  background:var(--surface);color:var(--text);border:1px solid var(--edge-hi);
+  box-shadow:var(--shadow-lg);white-space:pre-line;word-break:break-word;
+}

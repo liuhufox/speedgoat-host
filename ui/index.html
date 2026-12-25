@@ -10,12 +10,12 @@
 <script defer src="app.js"></script>
 </head>
 <body>
-<!-- ========== 单行极简顶栏（纯真机 + 3路独立存盘 + 监控分屏 + 自定义时间窗） ========== -->
-<header class="topbar">
+<!-- ========== 单行极简无边框顶栏（VS Code 风格一体化标题栏） ========== -->
+<header class="topbar" id="topbar">
   <div class="tb-left">
-    <button id="btnToggleSidebar" class="icon-btn" data-i18n-title="top.sidebarTitle" title="展开或收起左侧栏">☰</button>
+    <button id="btnToggleSidebar" class="icon-btn" data-tip="展开或收起左侧硬件状态与模型变量浏览器">☰</button>
     <div class="app-brand">
-      <img src="mark.svg" alt="" width="20" height="20">
+      <img src="mark.svg" alt="" width="18" height="18">
       <strong data-i18n="app.title">Speedgoat 上位机</strong>
     </div>
   </div>
@@ -23,18 +23,18 @@
   <!-- 目标机连接 -->
   <div class="tb-group">
     <span class="conn-pill"><i id="connDot" class="led"></i><span id="connText">未连接</span></span>
-    <button id="connect" class="pill-btn" data-i18n-title="btn.connectTitle" title="连接或断开 Speedgoat TargetPC1"><span id="connectLabel">连接</span></button>
+    <button id="connect" class="pill-btn" data-tip="连接或断开 Speedgoat 目标机 (192.168.7.1)；若左侧已选 DYN-200 串口将一并自动连接"><span id="connectLabel">连接</span></button>
   </div>
 
   <!-- 模型与编译加载 -->
   <div class="tb-group tb-model">
-    <select id="modelList" class="pill-sel model-sel"></select>
-    <button id="open" class="pill-btn" data-i18n="btn.openSlx" data-i18n-title="btn.openSlxTitle" title="打开本地 .slx 模型">打开</button>
+    <select id="modelList" class="pill-sel model-sel" data-tip="切换已扫描到的本地 Simulink 模型（默认优先 test_demo）"></select>
+    <button id="open" class="pill-btn" data-i18n="btn.openSlx" data-tip="从本机选择 .slx 模型（也可直接把 .slx 拖进窗口）">打开</button>
     <div class="split-wrap">
-      <button id="build" class="pill-btn" data-i18n-title="btn.buildLoadTitle" title="运行 init.m、编译并下载至 TargetPC1">
+      <button id="build" class="pill-btn" data-tip="后台无弹窗运行 init.m、编译 .slx 并下载至 TargetPC1">
         <i id="buildDot" class="warn-dot" hidden></i><span data-i18n="btn.buildLoad">编译并加载</span>
       </button>
-      <button id="buildMore" class="pill-caret" data-i18n-title="btn.buildMoreTitle" title="更多构建选项">▾</button>
+      <button id="buildMore" class="pill-caret" data-tip="展开快速加载 .mldatx（3 秒免重编译）等选项">▾</button>
       <div id="buildMenu" class="pop-menu" hidden>
         <button id="menuBuildDeploy" data-i18n="btn.menuBuildDeploy">编译并加载 (.slx → TargetPC1)</button>
         <button id="menuLoadOnly" data-i18n="btn.menuLoadOnly">快速加载已编译应用 (.mldatx · 3秒)</button>
@@ -44,55 +44,55 @@
 
   <!-- 运行启停 + 3 路独立停机存盘勾 -->
   <div class="tb-group">
-    <button id="start" class="pill-btn btn-start" data-i18n-title="btn.startTitle" title="启动实时实验">▶ <span data-i18n="btn.start">启动</span></button>
+    <button id="start" class="pill-btn btn-start" data-tip="启动 Speedgoat 实时实验并按勾选状态触发录波与存盘">▶ <span data-i18n="btn.start">启动</span></button>
     <div class="split-wrap">
-      <button id="stop" class="pill-btn btn-stop" disabled data-i18n-title="btn.stopTitle" title="安全停机（>100 rpm 预约停机）">■ <span id="stopLabel">安全停机</span></button>
-      <button id="stopMore" class="pill-caret" disabled data-i18n-title="btn.stopMoreTitle" title="停机与急停选项">▾</button>
+      <button id="stop" class="pill-btn btn-stop" disabled data-tip="安全停机：转速 ≤100 rpm 立即停机；>100 rpm 自动预约，待降至 ≤100 rpm 停波">■ <span id="stopLabel">安全停机</span></button>
+      <button id="stopMore" class="pill-caret" disabled data-tip="预约停机、取消预约或已断强电后的强制急停">▾</button>
       <div id="stopMenu" class="pop-menu" hidden>
         <button id="menuArmStop" data-i18n="btn.menuArmStop">预约安全停机（≤100 rpm 自动停）</button>
         <button id="menuCancelArm" hidden data-i18n="btn.menuCancelArm">取消预约停机</button>
         <button id="menuForceStop" class="danger-item" data-i18n="btn.menuForceStop">已断强电 · 强制急停</button>
       </div>
     </div>
-    <div class="save-group" id="saveGroup" data-i18n-title="save.groupTitle" title="勾选后停机时对应设备才会落盘导出数据；不勾则秒停零等待">
+    <div class="save-group" id="saveGroup" data-tip="勾选后停机时对应设备才导出数据到模型目录 ./file_scopes/；全不勾则仅屏幕看波形、秒停零等待">
       <span class="save-lbl" data-i18n="save.label">存盘</span>
-      <label class="chk-pill"><input type="checkbox" id="chkSaveSg" checked><span data-i18n="save.sg">SG</span></label>
-      <label class="chk-pill"><input type="checkbox" id="chkSaveDyn" checked><span data-i18n="save.dyn">扭矩</span></label>
-      <label class="chk-pill"><input type="checkbox" id="chkSaveScope"><span data-i18n="save.scope">示波器</span></label>
-      <button id="btnSaveDir" class="save-dir-btn" data-i18n-title="save.dirTitle" title="查看或修改数据保存位置">📁</button>
+      <label class="chk-pill" data-tip="勾选后停机时自动从目标机拉取 10 kHz File Scope 录波并转 .mat"><input type="checkbox" id="chkSaveSg" checked><span data-i18n="save.sg">SG</span></label>
+      <label class="chk-pill" data-tip="勾选后停机时同步导出 DYN-200 扭矩仪全过程 .csv"><input type="checkbox" id="chkSaveDyn" checked><span data-i18n="save.dyn">扭矩</span></label>
+      <label class="chk-pill" data-tip="勾选后启动时自动对 R&S RTM2054 测零并 *TRG 触发，停机导出高频波形 data.mat"><input type="checkbox" id="chkSaveScope"><span data-i18n="save.scope">示波器</span></label>
+      <button id="btnSaveDir" class="save-dir-btn" data-tip="直接打开模型相对存盘目录 ./file_scopes/（每轮按 时间戳_模型名 自动建子文件夹）">📁</button>
     </div>
   </div>
 
   <!-- 监控分屏模式 -->
   <div class="tb-group">
-    <div class="seg-pill" id="layoutBar" title="监控多画面分屏模式（双击任意画面可瞬间全屏放大/退回）">
-      <button id="btnLay1x1" data-layout="1x1" title="单屏全屏 1×1">▢ 1×1</button>
-      <button id="btnLay2x2" data-layout="2x2" class="active" title="四分屏 2×2">⊞ 2×2</button>
-      <button id="btnLay3x2" data-layout="3x2" title="宽屏六分屏（横3列 × 竖2行）">◫ 3×2</button>
-      <button id="btnLay1p5" data-layout="1p5" title="主副屏 1大5小">◰ 1+5</button>
-      <button id="btnLay3x3" data-layout="3x3" title="九宫格 3×3">▦ 3×3</button>
+    <div class="seg-pill" id="layoutBar" data-tip="切换多画面分屏布局（双击任意画面可全屏放大/退回，拖拽标题栏互换位置）">
+      <button id="btnLay1x1" data-layout="1x1" data-tip="单屏全屏 1×1">▢ 1×1</button>
+      <button id="btnLay2x2" data-layout="2x2" class="active" data-tip="四分屏 2×2">⊞ 2×2</button>
+      <button id="btnLay3x2" data-layout="3x2" data-tip="宽屏六分屏（横 3 列 × 竖 2 行）">◫ 3×2</button>
+      <button id="btnLay1p5" data-layout="1p5" data-tip="主副屏 1 大 5 小">◰ 1+5</button>
+      <button id="btnLay3x3" data-layout="3x3" data-tip="九宫格 3×3">▦ 3×3</button>
     </div>
   </div>
 
   <!-- 自定义时间窗 -->
   <div class="tb-group">
-    <div class="timewin-wrap" id="timeWinBar" title="波形时间窗：可自定义滚动秒数（如 3 / 6 / 20 s）或切换全景全程">
+    <div class="timewin-wrap" id="timeWinBar" data-tip="波形时间轴：滚动模式仅看最近 N 秒细节，全程模式展示从 0 s 至今的完整波形">
       <div class="seg-pill seg-sm">
         <button id="btnWinRoll" class="active" data-i18n="win.roll">滚动</button>
         <button id="btnWinFull" data-i18n="win.full">全程</button>
       </div>
-      <input id="timeWinSec" class="win-inp" type="number" min="0.5" max="3600" step="0.5" value="5" title="自定义滚动时间窗秒数">
+      <input id="timeWinSec" class="win-inp" type="number" min="0.5" max="3600" step="0.5" value="5" data-tip="自定义滚动窗口宽度（秒），如 3 / 5 / 20">
       <span class="win-unit">s</span>
     </div>
-    <button id="cursor" class="pill-btn" data-i18n="btn.cursors" data-i18n-title="btn.cursorsTitle">游标</button>
-    <button id="fit" class="pill-btn" data-i18n="btn.fit" data-i18n-title="btn.fitTitle">复位</button>
+    <button id="cursor" class="pill-btn" data-i18n="btn.cursors" data-tip="开启 A/B 双游标测量（在波形上点两次，自动算 Δt、均值、RMS 与峰峰值）">游标</button>
+    <button id="fit" class="pill-btn" data-i18n="btn.fit" data-tip="解除手动框选缩放，恢复当前时间窗自动跟踪">复位</button>
   </div>
 
-  <div class="grow"></div>
+  <div class="grow drag-spacer"></div>
 
   <div class="tb-right">
     <div class="settings-wrap">
-      <button id="settingsBtn" class="pill-btn" data-i18n-title="top.settingsTitle" title="语言、主题、刷新率与外设设置">⚙ <span data-i18n="top.settings">设置</span> ▾</button>
+      <button id="settingsBtn" class="pill-btn" data-tip="语言、主题、刷新率、外设设置、帮助说明与软件更新">⚙ <span data-i18n="top.settings">设置</span> ▾</button>
       <div id="settingsMenu" class="pop-menu settings-menu" hidden>
         <div class="menu-sec" data-i18n="menu.langSec">语言 / Language</div>
         <button id="menuLangZh" class="menu-item"><span class="menu-chk" id="chkLangZh">✓</span><span>简体中文</span></button>
@@ -109,11 +109,24 @@
         <div class="menu-sec" data-i18n="menu.layoutSec">工作台与外设</div>
         <button id="menuResetLayout" class="menu-item"><span class="menu-chk"></span><span data-i18n="menu.resetLayout">恢复默认分屏配置</span></button>
         <button id="menuDaq" class="menu-item"><span class="menu-chk"></span><span data-i18n="menu.daq">外设与示波器设置…</span></button>
-        <button id="menuFolder" class="menu-item"><span class="menu-chk"></span><span data-i18n="menu.folder">数据保存位置…</span></button>
         <hr class="menu-sep">
+        <button id="menuHelp" class="menu-item"><span class="menu-chk">?</span><span data-i18n="menu.help">帮助与原理说明…</span></button>
         <button id="menuAbout" class="menu-item"><span class="menu-chk">ℹ</span><span data-i18n="menu.about">关于与检查更新…</span></button>
       </div>
     </div>
+  </div>
+
+  <!-- VS Code 风格无边框窗口控制按钮 -->
+  <div class="win-ctrls" id="winCtrls">
+    <button id="winMin" class="win-btn" aria-label="最小化" data-tip="最小化">
+      <svg width="10" height="10" viewBox="0 0 10 10"><path d="M1 5h8" stroke="currentColor" stroke-width="1.1"/></svg>
+    </button>
+    <button id="winMax" class="win-btn" aria-label="最大化" data-tip="最大化 / 还原">
+      <svg id="winMaxSvg" width="10" height="10" viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>
+    </button>
+    <button id="winClose" class="win-btn win-close" aria-label="关闭" data-tip="关闭窗口">
+      <svg width="10" height="10" viewBox="0 0 10 10"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.15"/></svg>
+    </button>
   </div>
 </header>
 
@@ -126,17 +139,24 @@
         <span id="modelTag" class="badge-blue">离线</span>
       </div>
       <div class="plat-list">
-        <div class="plat-row"><i id="ledTarget" class="led"></i><span class="plat-name" data-i18n="plat.target">Speedgoat 目标机</span><small id="slrt">未连接</small></div>
-        <div class="plat-row"><i id="ledDyn" class="led"></i><span class="plat-name" data-i18n="plat.dyn">DYN-200 转矩仪</span><small id="dyn">未连接</small></div>
-        <div class="plat-row"><i id="ledRtm" class="led"></i><span class="plat-name" data-i18n="plat.rtm">R&amp;S RTM2054</span><small id="rtm">未启用</small></div>
-      </div>
-      <div class="safety-fields">
-        <div class="sf-auto">
-          <span data-i18n="lbl.speedSafety">安全转速</span>
-          <strong id="speedAutoTag" class="sf-auto-val">未映射</strong>
-          <button id="btnEditSpeedSig" class="xs-btn" data-i18n="btn.change">更改</button>
+        <div class="plat-row" data-tip="由顶栏「连接」按钮控制，经网线连接 TargetPC1 (192.168.7.1) 并自动锁死 ≤100 rpm 安全停机保护">
+          <i id="ledTarget" class="led"></i>
+          <span class="plat-name" data-i18n="plat.target">Speedgoat 目标机</span>
+          <small id="slrt">未连接</small>
         </div>
-        <select id="speed" hidden></select>
+        <div class="plat-row" data-tip="DYN-200 扭矩仪串口：选中 COM 口即刻实时读数；点顶栏「连接」时也会自动连接当前选中串口">
+          <i id="ledDyn" class="led"></i>
+          <span class="plat-name" data-i18n="plat.dyn">DYN-200 转矩仪</span>
+          <div class="inline-port-wrap">
+            <select id="inlinePort" class="inline-port-sel" data-tip="选择 DYN-200 所在 COM 口（选中即连，选关闭即断开）"></select>
+            <button id="btnInlineRefresh" class="xs-icon-btn" data-tip="刷新本机可用串口">↻</button>
+          </div>
+        </div>
+        <div class="plat-row" data-tip="R&S RTM2054 网口示波器（192.168.8.2:5025）：按需使用，仅在顶栏勾选「示波器」存盘时才在启动实验瞬间测零并触发">
+          <i id="ledRtm" class="led"></i>
+          <span class="plat-name" data-i18n="plat.rtm">R&amp;S RTM2054</span>
+          <small id="rtm">按需 · 未勾存盘</small>
+        </div>
       </div>
     </section>
 
@@ -165,10 +185,10 @@
       <span id="phase" class="pill">空闲</span>
       <span id="armBadge" class="pill pill-warn" hidden data-i18n="badge.armed">⏳ 已预约：≤100 rpm 自动停机</span>
       <div class="hud-metrics">
-        <span class="hud-kv"><em data-i18n="hud.rpm">转速</em><strong id="hudRpm">—</strong><small>rpm</small><i id="hudSafeTag" class="safe-tag">—</i></span>
-        <span class="hud-kv"><em data-i18n="hud.torque">扭矩</em><strong id="hudTorque">—</strong><small>N·m</small></span>
-        <span class="hud-kv"><em data-i18n="hud.power">功率</em><strong id="hudPower">—</strong><small>W</small></span>
-        <span class="hud-kv"><em data-i18n="hud.time">时间</em><strong id="hudTime">0.00</strong><small>s</small></span>
+        <span class="hud-kv" data-tip="来自 Speedgoat 实时解包的电机实测转速 n_meas；≤100 rpm 绿灯允许直接停机，>100 rpm 橙灯自动转预约停机"><em data-i18n="hud.rpm">转速</em><strong id="hudRpm">—</strong><small>rpm</small><i id="hudSafeTag" class="safe-tag">—</i></span>
+        <span class="hud-kv" data-tip="来自 DYN-200 扭矩仪串口的实时轴端扭矩（选好 COM 口即可查看，不依赖启动实验）"><em data-i18n="hud.torque">扭矩</em><strong id="hudTorque">—</strong><small>N·m</small></span>
+        <span class="hud-kv" data-tip="来自 DYN-200 扭矩仪串口的实时机械功率"><em data-i18n="hud.power">功率</em><strong id="hudPower">—</strong><small>W</small></span>
+        <span class="hud-kv" data-tip="本轮实时实验已运行时长"><em data-i18n="hud.time">时间</em><strong id="hudTime">0.00</strong><small>s</small></span>
       </div>
       <span id="appMetaText" class="meta-chip">未加载模型</span>
       <div class="strip-measure">
@@ -257,22 +277,35 @@
   </div>
 </div>
 
-<!-- 弹窗：数据保存位置（自动按时间戳_模型名新建子文件夹） -->
-<dialog id="saveDirDialog" class="wide-dialog">
+<!-- 弹窗：帮助与原理说明 -->
+<dialog id="helpDialog" class="wide-dialog help-dialog">
   <button class="x" aria-label="关闭">×</button>
-  <h2 data-i18n="saveDlg.title">数据保存位置</h2>
-  <p data-i18n="saveDlg.desc">每次实验停机存盘时，将自动在下方根目录下按「时间戳_模型名」新建独立子文件夹，把该轮的 Speedgoat .mat、扭矩仪 .csv 与示波器 data.mat 集中存放，互不覆盖。</p>
-  <dl class="save-dl">
-    <dt data-i18n="saveDlg.root">保存根目录</dt><dd id="saveRootPreview">—</dd>
-    <dt data-i18n="saveDlg.example">子文件夹格式</dt><dd id="saveSubPreview">—</dd>
-    <dt data-i18n="saveDlg.last">最近已存目录</dt><dd id="lastSavedDirText">暂无</dd>
-  </dl>
+  <h2 data-i18n="helpDlg.title">帮助与原理说明</h2>
+  <div class="help-sec">
+    <h3 data-i18n="helpDlg.archTitle">1. 本上位机是怎么工作的？（底层原理）</h3>
+    <p data-i18n="helpDlg.archBody">• 本软件采用 Rust + Tauri v2 编写（体积轻量、零多余内存），界面层直接替代 MATLAB 自带的 Simulink Real-Time Explorer（slrtexplr）以及过去分散的 AA / BB / CC 手动脚本。
+• 点击「连接」后，软件在后台无弹窗静默拉起本机 MATLAB R2019a 的官方 slrt 实时引擎，通过标准以太网（192.168.7.1）控制 Speedgoat TargetPC1：包括自动运行 init.m、编译 .slx、下载 .mldatx、在线读写参数、10 kHz File Scope 自动拉取转 .mat。
+• 同时内置 DYN-200 扭矩仪串口实时解码（选好 COM 口即出数）与 R&amp;S RTM2054 示波器网口（192.168.8.2:5025）自动测零、*TRG 触发与读回，全部数据统一归档到模型目录 ./file_scopes/&lt;时间戳&gt;_&lt;模型名&gt;/。</p>
+  </div>
+  <div class="help-sec">
+    <h3 data-i18n="helpDlg.flowTitle">2. 6 步标准实验流程</h3>
+    <ol class="help-list">
+      <li data-i18n="helpDlg.s1">给强电/弱电与 Speedgoat 目标机上电，左侧选好 DYN-200 串口，点击顶栏「连接」。</li>
+      <li data-i18n="helpDlg.s2">点击「打开」或直接把 test_demo.slx 拖进窗口，软件自动解析子系统、参数与 TestPoint 信号。</li>
+      <li data-i18n="helpDlg.s3">首次或修改 init.m / 模型后点「编译并加载」；若已有最新 .mldatx，可在下拉菜单选「快速加载（3 秒）」。</li>
+      <li data-i18n="helpDlg.s4">在底部「工况配方」设好目标转速，在顶栏「存盘」按需勾选 SG / 扭矩 / 示波器（不勾则仅看波形、秒停不落盘）。</li>
+      <li data-i18n="helpDlg.s5">点击「▶ 启动」开始实时实验；可在多画面分屏观察波形，必要时解锁「运行已锁」微调控制器增益。</li>
+      <li data-i18n="helpDlg.s6">实验结束点「■ 安全停机」：转速 &gt;100 rpm 会自动预约，待转速降至 ≤100 rpm 自动停波并归档到 ./file_scopes/。</li>
+    </ol>
+  </div>
+  <div class="help-sec">
+    <h3 data-i18n="helpDlg.safeTitle">3. 三重防呆保护 &amp; 模型扩展约定</h3>
+    <p data-i18n="helpDlg.safeBody">• 防误触锁：运行中严禁切模型、严禁改目标转速/工况配方与 init.m；控制器增益默认上锁，解锁后仅白名单增益放行。
+• 100 rpm 硬安全门限：13 板 CPLD 为互补输出，高速直接停波易桥臂过流，软件固定 100 rpm 为安全停机门槛。
+• 扩展自己的算法模型：把在线可调参数做成 Constant 模块；想在上位机实时观测的信号，直接右键信号线勾选「Test point」即可（无需再挂假 Gain=1 或 Terminator 模块）。</p>
+  </div>
   <div class="actions">
-    <button id="btnOpenSaveExplorer" class="xs-btn" data-i18n="saveDlg.openExp">📂 打开文件夹</button>
-    <button id="btnResetSaveDir" class="xs-btn" data-i18n="saveDlg.resetDef">恢复默认 (模型\exp_data)</button>
-    <div class="grow"></div>
-    <button class="x" data-i18n="actDlg.cancel">关闭</button>
-    <button id="btnPickSaveDir" class="primary" data-i18n="saveDlg.pick">更改保存目录…</button>
+    <button class="x primary" data-i18n="helpDlg.close">我知道了</button>
   </div>
 </dialog>
 
@@ -283,7 +316,7 @@
     <img src="mark.svg" alt="" width="36" height="36">
     <div>
       <h2 data-i18n="app.title">Speedgoat 上位机</h2>
-      <small data-i18n="author.sub">v0.6.1 · 监控分屏式半实物台架上位机</small>
+      <small data-i18n="author.sub">v0.6.2 · 监控分屏式半实物台架上位机</small>
     </div>
   </div>
   <dl>
@@ -369,5 +402,7 @@
   <p id="description"></p>
   <div class="actions"><button class="x" data-i18n="actDlg.cancel">取消</button><button id="ok" class="primary" data-i18n="actDlg.ok">确认</button></div>
 </dialog>
+<!-- 悬浮即时注释气泡 -->
+<div id="sgTip" class="sg-tip" hidden></div>
 </body>
 </html>

@@ -264,17 +264,11 @@ impl Host {
 
                 let need_dir = save_sg || (save_dyn && self.meter.is_some()) || save_scope;
                 let dir = if need_dir {
-                    let root = q["folder"]
+                    let root = q["model_dir"]
                         .as_str()
                         .filter(|s| !s.trim().is_empty())
-                        .map(PathBuf::from)
-                        .or_else(|| {
-                            q["model_dir"]
-                                .as_str()
-                                .filter(|s| !s.trim().is_empty())
-                                .map(|m| PathBuf::from(m).join("exp_data"))
-                        })
-                        .unwrap_or(default);
+                        .map(|m| PathBuf::from(m).join("file_scopes"))
+                        .unwrap_or_else(|| default.join("file_scopes"));
                     let raw_tag = q["model_name"].as_str().unwrap_or("run");
                     let model_tag: String = raw_tag
                         .chars()

@@ -2,13 +2,13 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Speedgoat 上位机",
   "mainBinaryName": "SpeedgoatHost",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "identifier": "cn.gaochenhao.speedgoat-host",
   "build": { "frontendDist": "../ui" },
   "app": {
     "withGlobalTauri": true,
     "windows": [
-      {"label":"main","create":false,"title":"Speedgoat 上位机","width":1340,"height":840,"minWidth":1040,"minHeight":690,"center":true,"backgroundColor":"#0b1017","visible":false}
+      {"label":"main","create":false,"title":"Speedgoat 上位机","decorations":false,"width":1340,"height":840,"minWidth":1040,"minHeight":690,"center":true,"backgroundColor":"#0b1017","visible":false}
     ],
     "security": {
       "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost",

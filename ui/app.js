@@ -121,7 +121,7 @@ function emptyModel(name = "") {
   return {
     name: name || (lang === "en" ? "No model selected" : "未选择模型"),
     signals: [], params: [], irq: false, has_mldatx: false, needs_rebuild: false,
-    init: [], host_lists: { gains: [], recipe: [], build: [], obs: [] }
+    init: [], init_comments: {}, host_lists: { gains: [], recipe: [], build: [], obs: [] }
   };
 }
 
@@ -129,7 +129,7 @@ let connected = false, loaded = false, running = false, saving = false, pending 
 let locked = true, armedStop = false, stopBusy = false;
 let runGainLocked = true; // 运行中控制器增益默认上锁，防误触
 let targetAppName = "";
-let path = "", port = "", folder = localStorage.folder || "";
+let path = "", port = "";
 let model = emptyModel(), scannedModels = [], loadSeq = 0;
 let view = null, key = "", params = {}, initial = {}, syncedIds = new Set();
 
@@ -167,21 +167,161 @@ function modelDirOf(slxPath) {
   return idx > 0 ? slxPath.slice(0, idx) : "";
 }
 function effectiveSaveRoot() {
-  if (folder && folder.trim()) return folder.trim();
   const md = modelDirOf(path);
-  return md ? `${md}\\exp_data` : "文档\\Speedgoat";
+  return md ? `${md}\\file_scopes` : "./file_scopes";
 }
 function updateSaveDirHints() {
   const root = effectiveSaveRoot();
-  if ($("btnSaveDir")) $("btnSaveDir").title = `数据保存位置：${root}（点击查看或修改）`;
-  show("saveRootPreview", root + (folder ? " (自定义)" : " (默认跟随模型)"));
-  const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15).replace("T", "_");
-  show("saveSubPreview", `${root}\\${stamp}_${model?.name || "model"}\\`);
-  show("lastSavedDirText", last || "暂无");
+  if ($("btnSaveDir")) {
+    $("btnSaveDir").dataset.tip = `直接打开模型相对存盘目录：${root}\n每次停机存盘自动按「时间戳_模型名」建子文件夹`;
+  }
 }
-function openSaveDirDialog() {
-  updateSaveDirHints();
-  $("saveDirDialog").showModal();
+function autoSpeedPath(m) {
+  const sigs = m?.signals || [];
+  const hit = sigs.find(s => s.block.endsWith("TELEMETRY_UNPACK/n_meas") || s.block.endsWith("FAST_TELEMETRY/n_meas"))
+    || sigs.find(s => s.block.endsWith("/n_meas") || s.name === "n_meas")
+    || sigs.find(s => /^(n_meas|speed_meas|rpm_meas|n_fb|speed_fb)$/i.test(s.block.split("/").pop() || s.name || ""));
+  return hit ? hit.block : "";
+}
+
+// ========== 即时悬浮注释气泡 (.sg-tip · 160 ms) ==========
+const SUBSYSTEM_TIPS = {
+  "CONTROL": "算法层（日常实验修改区）：包含速度环、电流环与实验状态机",
+  "HARDWARE": "硬件驱动层（底盘固定区）：包含 ADC 采样、编码器、PWM 发波、软保护与遥测打包，日常无需改动",
+  "SPEED_LOOP": "速度外环：由转速给定与实测转速经 PI 调节器生成 q 轴电流指令 iq_ref",
+  "CURRENT_LOOP": "电流内环（10 kHz 中断）：执行 Clark/VSD 坐标变换、MPCC 预测控制与六相 SVPWM 调制",
+  "STATE_MACHINE": "实验状态机与工况配方：控制目标转速曲线、启停序列与自动分段流程",
+  "VSD": "双三相矢量空间解耦（VSD）变换：将六相电流映射到 α-β / d-q 基波子空间与 x-y 谐波子空间",
+  "MPCC": "无差拍 / 模型预测电流控制核心：计算 d-q 轴电压指令并抑制 x-y 谐波电流",
+  "SVPWM": "双三相空间矢量脉宽调制：将电压指令转换为 6 路桥臂占空比 duty_a..w",
+  "ADC": "IO131 模拟量采集与零漂校准：读取六相电流与母线电压",
+  "ENCODER": "增量式编码器接口：解算电角度 θe 与电机实测转速 n_meas",
+  "PWM": "IO131 PWM 发波与死区/互补驱动输出",
+  "PROTECT": "硬件与软件双重过流/飞车/反转保护联锁",
+  "TELEMETRY_UNPACK": "1 kHz 双缓冲遥测解包：向上位机无撕裂输出 25 路核心观测信号",
+  "IRQ_DISPATCH": "10 kHz 硬件中断调度器：同步触发 ADC 采样、电流环计算与 PWM 更新",
+  "FIFO": "10 kHz 高速录波缓冲队列：停机时通过 File Scope 完整导出 .mat",
+  "RS485": "与负载侧变频器的 RS485 通信模块",
+  "Workspace (init.m)": "MATLAB 工作区变量（源自 init.m）：包含电机本体参数、采样周期与限幅常量"
+};
+
+const PARAM_TIPS = {
+  "kp_spd": "速度环比例增益 Kp（在线免编译微调，增大加快转速响应）",
+  "ki_spd": "速度环积分增益 Ki（在线免编译微调，消除稳态转速静差）",
+  "P": "PI 调节器比例系数 P（在线免编译微调）",
+  "I": "PI 调节器积分系数 I（在线免编译微调）",
+  "kd_mpcc": "d 轴电流环比例/预测增益（在线免编译微调）",
+  "kq_mpcc": "q 轴电流环比例/预测增益（在线免编译微调）",
+  "kff_mpcc": "反电动势 / 交叉耦合前馈系数（在线免编译微调）",
+  "ki_d": "d 轴电流积分补偿增益（在线免编译微调，抑制参数失配稳态误差）",
+  "ki_q": "q 轴电流积分补偿增益（在线免编译微调，抑制负载扰动静差）",
+  "umax_ratio": "基波电压矢量幅值限幅比例（相对于母线电压圆）",
+  "ui_ratio": "电流积分器抗饱和限幅比例",
+  "motion_ff_enable": "速度环前馈开关（0 = 关闭，1 = 开启）",
+  "Vdc": "直流母线电压设定值 (V)（编译期参数，改后需重新编译并加载）",
+  "Rs": "定子相电阻 (Ω)（编译期电机参数）",
+  "Ld": "d 轴电感 (H)（编译期电机参数）",
+  "Lq": "q 轴电感 (H)（编译期电机参数）",
+  "psif": "永磁体磁链 (Wb)（编译期电机参数）",
+  "p": "电机极对数（编译期电机参数）",
+  "Ts_i": "电流内环采样/控制周期 (s)，默认 1e-4 s (10 kHz)",
+  "Ts_spd": "速度外环采样/控制周期 (s)，默认 1e-3 s (1 kHz)",
+  "I_MAX": "软件过流保护阈值 (A)，触发后立即封波保护逆变器",
+  "N_WRONG_DIR_TRIP_RPM": "反转保护触发转速阈值 (rpm)",
+  "SPD_U_LIM": "速度环输出 q 轴电流限幅 (A)",
+  "ID_SET": "d 轴目标电流设定值 (A)，隐极机常规为 0",
+  "G_IQ_REF": "q 轴电流参考限幅或缩放系数"
+};
+
+function tipForSubsystem(name, prefix) {
+  if (SUBSYSTEM_TIPS[name]) return SUBSYSTEM_TIPS[name];
+  if (prefix) {
+    const parts = prefix.split("/");
+    for (let i = parts.length - 1; i >= 0; i--) {
+      if (SUBSYSTEM_TIPS[parts[i]]) return `${prefix}\n${SUBSYSTEM_TIPS[parts[i]]}`;
+    }
+    return `子系统路径：${prefix}（点击筛选该子系统下的全部可调参数）`;
+  }
+  return "显示模型全部子系统下的参数";
+}
+
+function tipForParam(e) {
+  const leaf = e.block ? e.block.split("/").pop() : e.name;
+  const note = PARAM_TIPS[leaf] || PARAM_TIPS[e.name]
+    || model?.init_comments?.[leaf] || model?.init_comments?.[e.name];
+  const base = note ? `${leaf}：${note}` : `${e.block || "Workspace"} / ${e.name}`;
+  if (isRecipeParam(e)) return `${base}\n[仅停机可改] 运行中锁死防误触`;
+  if (isGainParam(e)) return `${base}\n[免编译调参] 停机可改，运行中解锁后亦可微调`;
+  return base;
+}
+
+function tipForInitVar(k) {
+  const note = model?.init_comments?.[k] || PARAM_TIPS[k];
+  return note ? `${k}：${note}\n[需 Build] 写入 init.m 后须重新编译并加载生效` : `${k}（init.m 编译期变量，修改后需重新编译并加载）`;
+}
+
+function initTooltips() {
+  const tipEl = $("sgTip");
+  if (!tipEl) return;
+  let timer = null, activeEl = null, lastX = 0, lastY = 0;
+  const hide = () => { clearTimeout(timer); timer = null; activeEl = null; tipEl.hidden = true; };
+  const place = (x, y) => {
+    tipEl.hidden = false;
+    const rect = tipEl.getBoundingClientRect();
+    let left = x + 12, top = y + 16;
+    if (left + rect.width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - rect.width - 8);
+    if (top + rect.height > window.innerHeight - 8) top = Math.max(8, y - rect.height - 10);
+    tipEl.style.left = left + "px";
+    tipEl.style.top = top + "px";
+  };
+  document.addEventListener("mouseover", ev => {
+    const target = ev.target.closest("[data-tip]");
+    if (!target || !target.dataset.tip) { hide(); return; }
+    if (target === activeEl) return;
+    hide();
+    activeEl = target;
+    lastX = ev.clientX; lastY = ev.clientY;
+    timer = setTimeout(() => {
+      if (!activeEl || !document.body.contains(activeEl)) return;
+      tipEl.textContent = activeEl.dataset.tip;
+      place(lastX, lastY);
+    }, 160);
+  });
+  document.addEventListener("mousemove", ev => {
+    lastX = ev.clientX; lastY = ev.clientY;
+    if (!tipEl.hidden) place(lastX, lastY);
+  });
+  document.addEventListener("mouseout", ev => {
+    if (activeEl && (!ev.relatedTarget || !activeEl.contains(ev.relatedTarget))) hide();
+  });
+  document.addEventListener("mousedown", hide);
+  document.addEventListener("scroll", hide, true);
+}
+
+// ========== VS Code 风格无边框标题栏交互 ==========
+function initWindowFrame() {
+  const bar = $("topbar");
+  if (!bar) return;
+  const isInteractive = el => !!el.closest("button, select, input, label, .pop-menu, .win-ctrls");
+  bar.addEventListener("mousedown", ev => {
+    if (ev.button !== 0 || ev.detail >= 2 || isInteractive(ev.target)) return;
+    invoke("win_action", { act: "drag" }).catch(() => {});
+  });
+  bar.addEventListener("dblclick", ev => {
+    if (isInteractive(ev.target)) return;
+    invoke("win_action", { act: "max" }).then(isMax => {
+      document.body.classList.toggle("is-max", !!isMax);
+    }).catch(() => {});
+  });
+  on("winMin", () => invoke("win_action", { act: "min" }));
+  on("winMax", async () => {
+    const isMax = await invoke("win_action", { act: "max" });
+    document.body.classList.toggle("is-max", !!isMax);
+  });
+  on("winClose", () => invoke("win_action", { act: "close" }));
+  invoke("win_action", { act: "is_max" }).then(isMax => {
+    document.body.classList.toggle("is-max", !!isMax);
+  }).catch(() => {});
 }
 
 // 监控画布状态
@@ -1040,8 +1180,9 @@ function renderBuildCfgTable() {
   for (const [k, v] of rows) {
     if (!fuzzy(`${k} ${v}`, q)) continue;
     const tr = make("tr", frag);
+    tr.dataset.tip = tipForInitVar(k);
     make("td", tr, k, "td-name");
-    make("td", tr, v, "td-def").title = v;
+    make("td", tr, v, "td-def");
     const tdEdit = make("td", tr);
     const wrap = make("div", tdEdit, null, "val-inline");
     const inp = make("input", wrap);
@@ -1167,6 +1308,7 @@ function renderTable() {
 
     const tr = make("tr", frag);
     tr.dataset.pid = String(e.id);
+    tr.dataset.tip = tipForParam(e);
     const tdStar = make("td", tr, null, "col-star");
     const pin = view?.pins?.includes(e.id);
     const star = make("button", tdStar, pin ? "★" : "☆", "star" + (pin ? " pinned" : ""));
@@ -1174,8 +1316,8 @@ function renderTable() {
       view.pins = pin ? view.pins.filter(i => i !== e.id) : [...view.pins, e.id];
       persist(); renderTable();
     };
-    make("td", tr, e.block || "Workspace (init.m)", "td-path").title = e.block || "Workspace";
-    make("td", tr, e.name, "td-name").title = e.name;
+    make("td", tr, e.block || "Workspace (init.m)", "td-path");
+    make("td", tr, e.name, "td-name");
     make("td", tr, `${e.rows}×${e.cols}`, "td-dim");
     make("td", tr, fmtCompact(e.default_val), "td-def").title = e.default_val?.join(", ") || "";
 
@@ -1345,6 +1487,7 @@ function renderTree() {
     const open = !node.prefix || expandedNodes.has(node.prefix) || !!q;
     const row = make("div", frag, null, "tree-node" + (selectedPrefix === node.prefix ? " selected" : ""));
     row.style.paddingLeft = (10 + depth * 12) + "px";
+    row.dataset.tip = tipForSubsystem(node.name, node.prefix);
     const arrow = make("span", row, hasKids ? (open ? "▾" : "▸") : "·", "tree-arrow");
     if (hasKids && node.prefix) {
       arrow.onclick = ev => {
@@ -1354,7 +1497,7 @@ function renderTree() {
         renderTree();
       };
     }
-    make("span", row, node.name, "tree-label").title = node.prefix || t("st.allSubsystems");
+    make("span", row, node.name, "tree-label");
     make("span", row, String(node.count), "tree-cnt");
     row.onclick = () => {
       selectedPrefix = node.prefix;
@@ -1428,13 +1571,13 @@ function selectModel(m, keepPanes = false) {
   key = "sgbench_v6:" + (path || "empty");
   selectedPrefix = "";
   const defaultPins = m.params.filter(isGainParam).map(e => e.id);
-  const speedSig = m.signals.find(s => s.block.endsWith("TELEMETRY_UNPACK/n_meas") || s.block.endsWith("FAST_TELEMETRY/n_meas"))
-    || m.signals.find(s => s.block.endsWith("/n_meas") || s.name === "n_meas");
+  const speedSigBlock = autoSpeedPath(m);
 
   const saved = safeJsonParse(localStorage.getItem(key), null);
   view = saved && typeof saved === "object" ? saved : {
-    pins: defaultPins, speed: speedSig?.block || "", tail: "", presets: [], panes: null
+    pins: defaultPins, speed: speedSigBlock, tail: "", presets: [], panes: null
   };
+  view.speed = speedSigBlock;
   if (!Array.isArray(view.pins) || !view.pins.length) view.pins = defaultPins;
   if (!Array.isArray(view.presets)) view.presets = [];
   view.pins = view.pins.filter(id => model.params[id - 1]);
@@ -1444,30 +1587,6 @@ function selectModel(m, keepPanes = false) {
     panes = validPanes || defaultPanesForModel();
   }
   runSignalPaths = null;
-
-  const scalarSignals = m.signals.filter(e => e.rows * e.cols === 1);
-  const speedPaths = scalarSignals
-    .filter(e => /^(n_meas|speed_meas|rpm_meas|n_fb|speed_fb|speed_rpm|n_act|omega_rpm)$/i.test(e.block.split("/").pop() || e.name || ""))
-    .map(e => [e.block, e.block.split("/").pop() + " · " + e.id]);
-  if (view.speed && !speedPaths.some(([p]) => p === view.speed)) view.speed = speedSig?.block || "";
-  options("speed", [["", t("opt.speedNone")], ...speedPaths], view.speed);
-  const syncSpeedTag = () => {
-    const v = $("speed").value;
-    const tag = $("speedAutoTag");
-    if (v) {
-      tag.textContent = `${v.split("/").pop()} ✓`;
-      tag.title = v;
-      tag.className = "sf-auto-val";
-    } else {
-      tag.textContent = lang === "en" ? "Unmapped" : "未自动匹配";
-      tag.title = "";
-      tag.className = "sf-auto-val warn";
-    }
-    $("speed").hidden = !!v;
-  };
-  syncSpeedTag();
-  $("speed").onchange = () => { view.speed = $("speed").title = $("speed").value; persist(); syncSpeedTag(); };
-  $("btnEditSpeedSig").onclick = () => { $("speed").hidden = !$("speed").hidden; };
   updateSaveDirHints();
 
   params = {}; initial = {}; syncedIds = new Set();
@@ -1564,6 +1683,15 @@ on("connect", () => work(async () => {
       loaded = !!path && targetAppName === model.name;
     }
     if (isRun) { locked = true; runGainLocked = true; setPhase("Running"); }
+    // 若左侧已选定 DYN-200 串口且尚未打开，顺手一并连上
+    const pickedCom = $("inlinePort")?.value || "";
+    if (pickedCom && port !== pickedCom) {
+      try {
+        await connectDynPort(pickedCom, true);
+      } catch (e) {
+        log(`Speedgoat 已连，但 DYN-200 (${pickedCom}) 打开失败 · ${e}`, true);
+      }
+    }
     log(`TargetPC1 已连接 · 状态: ${r?.status || "stopped"} · 当前应用: ${targetAppName || "空"}`);
     if (!isRun) await syncTargetAppStatus();
   }
@@ -1641,9 +1769,9 @@ on("force", async () => { if (!$("isolated").checked) return; $("confirmStop").c
 
 on("start", () => work(async () => {
   const startSeq = loadSeq;
-  const speedPath = $("speed").value;
+  const speedPath = autoSpeedPath(model);
   const saveSummary = [saveSg ? "Speedgoat 10kHz" : null, saveDyn && port ? "DYN-200 扭矩" : null, saveScope ? "RTM2054 示波器" : null].filter(Boolean).join(" + ") || "仅屏幕查看（不落盘）";
-  if (!await confirmAction("启动实验", `模型：${model.name}\n安全转速通道：${speedPath || "未映射（维持高速锁定）"}\n停机存盘：${saveSummary}\n保存目录：${effectiveSaveRoot()}${saveScope ? "\n\n示波器测零期间请确保电机静止。" : ""}`, "启动实验")) return;
+  if (!await confirmAction("启动实验", `模型：${model.name}\n停机安全门限：≤ 100 rpm（自动绑定 ${speedPath ? speedPath.split("/").pop() : "n_meas"}）\n停机存盘：${saveSummary}\n保存目录：${effectiveSaveRoot()}${saveScope ? "\n\n示波器测零期间请确保电机静止。" : ""}`, "启动实验")) return;
   if (startSeq !== loadSeq || !loaded) { log("模型状态已变化，本次启动已取消", true); return; }
 
   samples = []; data = []; armedStop = false; manualZoomed = false;
@@ -1658,7 +1786,7 @@ on("start", () => work(async () => {
   log(saveScope ? "示波器测零与预触发布防中 …" : "正在启动 Speedgoat 实时实验 …");
   const gains = scopeChannels.map(ch => scopeGains[ch] || 100);
   const dir = await request("start", {
-    folder, model_dir: modelDirOf(path), model_name: model.name,
+    model_dir: modelDirOf(path), model_name: model.name,
     save_sg: saveSg, save_dyn: saveDyn, save_scope: saveScope,
     scope_addr: scopeAddr, scope_channels: scopeChannels, gain: gains,
     speed: speedPath, tail: "", signals: rpcSignals
@@ -1671,30 +1799,14 @@ on("start", () => work(async () => {
   setPhase("Running");
 }));
 
-const pickDir = () => T.dialog.open({ directory: true, multiple: false });
-on("btnSaveDir", openSaveDirDialog);
-on("btnPickSaveDir", async () => {
-  const d = await pickDir();
-  if (d) {
-    folder = localStorage.folder = d;
-    updateSaveDirHints();
-    log("自定义数据保存根目录 · " + d);
-  }
-});
-on("btnResetSaveDir", () => {
-  folder = "";
-  localStorage.removeItem("folder");
-  updateSaveDirHints();
-  log("已恢复默认保存目录（当前模型目录下的 exp_data）");
-});
-on("btnOpenSaveExplorer", async () => {
-  const target = last || effectiveSaveRoot();
-  if (!target || target.startsWith("文档\\")) throw Error("请先选择一个本地模型或自定义保存目录");
+on("btnSaveDir", async () => {
+  const target = last || (modelDirOf(path) ? `${modelDirOf(path)}\\file_scopes` : "");
+  if (!target) throw Error("请先打开或选择一个本地 .slx 模型");
   await invoke("open_folder", { path: target });
 });
 on("retry", async () => { await request("retry_export"); log("已重新导出 File Scope"); $("retry").hidden = true; });
 
-// ========== 外设设置 ==========
+// ========== 外设设置（含左侧行内 DYN-200 串口快捷切换） ==========
 options("baud", [9600, 14400, 19200, 38400, 57600, 115200], 19200);
 options("mode", [[3, t("opt.mode3")], [0, t("opt.mode0")]], 3);
 options("td", [0, 1, 2, 3, 4], 2); options("sd", [0, 1, 2, 3], 1);
@@ -1705,8 +1817,36 @@ function updateTrigHint() {
   show("trigHint", en.length >= 1 && en.length <= 3 && idle ? t("trig.hint", { chs: en.join("/"), idle }) : t("trig.err"));
 }
 for (let i = 1; i <= 4; i++) $("en" + i).onchange = updateTrigHint;
-async function fillPorts() { options("port", [["", t("opt.portOff")], ...(await invoke("ports"))], port); }
+function currentMeterCfg() {
+  return Object.fromEntries(["baud", "mode", "td", "sd"].map(k => [k, +$(k).value]));
+}
+async function connectDynPort(nextPort, silent = false) {
+  await request("meter", { port: nextPort, cfg: currentMeterCfg() });
+  port = nextPort;
+  if ($("inlinePort")) $("inlinePort").value = port;
+  if ($("port")) $("port").value = port;
+  sync();
+  if (!silent) log(port ? `DYN-200 扭矩仪已连接 (${port})` : "DYN-200 扭矩仪已断开");
+}
+async function fillPorts() {
+  const avail = await invoke("ports").catch(() => []);
+  const list = [["", t("opt.portOff")], ...avail];
+  options("port", list, port);
+  options("inlinePort", list, port);
+}
 on("refreshPorts", fillPorts);
+on("btnInlineRefresh", async () => { await fillPorts(); log("已刷新本机可用串口列表"); });
+if ($("inlinePort")) {
+  $("inlinePort").onchange = safe(async () => {
+    const nextPort = $("inlinePort").value;
+    try {
+      await connectDynPort(nextPort, false);
+    } catch (e) {
+      $("inlinePort").value = port;
+      throw e;
+    }
+  });
+}
 const openDevices = async () => {
   await fillPorts(); $("scopeAddr").value = scopeAddr; $("autoScope").checked = saveScope;
   for (let i = 1; i <= 4; i++) { $("en" + i).checked = scopeChannels.includes(i); $("ch" + i).value = String(scopeGains[i] || 100); }
@@ -1716,8 +1856,7 @@ on("apply", async () => {
   const en = [1, 2, 3, 4].filter(i => $("en" + i).checked);
   if (en.length < 1 || en.length > 3) throw Error("示波器须启用 1–3 个通道");
   const nextPort = $("port").value;
-  await request("meter", { port: nextPort, cfg: Object.fromEntries(["baud", "mode", "td", "sd"].map(k => [k, +$(k).value])) });
-  port = nextPort;
+  await connectDynPort(nextPort, true);
   saveScope = $("autoScope").checked; localStorage.sgSaveScope = saveScope ? "1" : "0";
   syncSaveChecks();
   scopeAddr = localStorage.scopeAddr = $("scopeAddr").value.trim() || "192.168.8.2:5025";
@@ -1743,8 +1882,8 @@ function applyLang(next, announce = false) {
   const modeVal = $("mode").value || "3";
   options("mode", [[3, t("opt.mode3")], [0, t("opt.mode0")]], modeVal);
   if ($("modelList").options.length) $("modelList").options[0].text = t("opt.selectModel");
-  if ($("speed").options.length) $("speed").options[0].text = t("opt.speedNone");
   if ($("port").options.length && $("port").options[0].value === "") $("port").options[0].text = t("opt.portOff");
+  if ($("inlinePort")?.options.length && $("inlinePort").options[0].value === "") $("inlinePort").options[0].text = t("opt.portOff");
 
   setPhase(currentPhase);
   if (model && view) {
@@ -1775,7 +1914,7 @@ on("menuResetLayout", () => {
   log(t("log.layoutReset"));
 });
 on("menuDaq", async () => { $("settingsMenu").hidden = true; await openDevices(); });
-on("menuFolder", () => { $("settingsMenu").hidden = true; openSaveDirDialog(); });
+on("menuHelp", () => { $("settingsMenu").hidden = true; $("helpDialog").showModal(); });
 on("menuAbout", () => {
   $("settingsMenu").hidden = true;
   show("aboutUpdStatus", t("about.updHint"));
@@ -1790,7 +1929,7 @@ on("btnAboutCheckUpd", async () => {
 // ========== 防呆状态同步 ==========
 function sync() {
   const busy = running || saving || pending;
-  for (const k of ["open", "modelList", "speed", "btnEditSpeedSig", "install", "retry", "menuDaq", "menuFolder", "btnSaveDir", "btnAboutCheckUpd", "chkSaveSg", "chkSaveDyn", "chkSaveScope", "reset"]) {
+  for (const k of ["open", "modelList", "inlinePort", "btnInlineRefresh", "install", "retry", "menuDaq", "btnSaveDir", "btnAboutCheckUpd", "chkSaveSg", "chkSaveDyn", "chkSaveScope", "reset"]) {
     if ($(k)) $(k).disabled = busy;
   }
   $("connect").disabled = pending || running || saving;
@@ -1813,8 +1952,7 @@ function sync() {
   $("connDot").className = "led" + (connected ? " on" : "");
   show("connText", loaded ? t("conn.loaded") : connected ? t("conn.online") : t("conn.offline"));
   show("modelTag", loaded ? t("tag.loaded") : connected ? t("tag.online") : t("tag.offline"));
-  show("dyn", port || t("dyn.off"));
-  show("rtm", saveScope ? `CH${scopeChannels.join("/")}` : t("rtm.off"));
+  show("rtm", saveScope ? t("rtm.ready", { chs: scopeChannels.join("/") }) : t("rtm.off"));
   show("slrt", connected ? (targetAppName || "R2019a") : t("slrt.offline"));
   show("sbModel", model.name);
   $("ledTarget").className = "led" + (connected ? " on" : "");
@@ -1897,11 +2035,14 @@ function scheduleFramePaint() {
 
 async function init() {
   await invoke("trace", { stage: "init" });
+  initWindowFrame();
+  initTooltips();
   applyTheme(theme);
   applyLang(lang, false);
   syncSaveChecks();
   syncTimeWinUi();
   initSplitters();
+  await fillPorts();
   await refreshModelList();
 
   await T.event.listen("drag-state", ({ payload }) => { $("dropOverlay").hidden = !payload; });
@@ -1966,7 +2107,9 @@ async function init() {
     }
     $("modelList").value = state.preview_model;
   } else {
-    const demoItem = scannedModels.find(m => m.name === "pmsm_speedgoat_host_demo" && m.has_meta) || scannedModels.find(m => m.has_meta);
+    const demoItem = scannedModels.find(m => m.name === "test_demo" && m.has_meta)
+      || scannedModels.find(m => m.name === "pmsm_speedgoat_host_demo" && m.has_meta)
+      || scannedModels.find(m => m.has_meta);
     if (demoItem) {
       await openModelPath(demoItem.path);
       $("modelList").value = demoItem.path;

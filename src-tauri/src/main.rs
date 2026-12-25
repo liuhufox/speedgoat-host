@@ -66,6 +66,35 @@ fn set_window_theme(window: tauri::WebviewWindow, dark: bool) -> Res<()> {
 }
 
 #[tauri::command]
+fn win_action(window: tauri::WebviewWindow, act: String) -> Res<bool> {
+    match act.as_str() {
+        "drag" => {
+            window.start_dragging().map_err(|e| e.to_string())?;
+            Ok(true)
+        }
+        "min" => {
+            window.minimize().map_err(|e| e.to_string())?;
+            Ok(true)
+        }
+        "max" => {
+            let is_max = window.is_maximized().unwrap_or(false);
+            if is_max {
+                window.unmaximize().map_err(|e| e.to_string())?;
+            } else {
+                window.maximize().map_err(|e| e.to_string())?;
+            }
+            Ok(!is_max)
+        }
+        "is_max" => Ok(window.is_maximized().unwrap_or(false)),
+        "close" => {
+            window.close().map_err(|e| e.to_string())?;
+            Ok(true)
+        }
+        _ => Err("未知窗口指令".into()),
+    }
+}
+
+#[tauri::command]
 fn open_folder(path: String) -> Res<()> {
     let target = PathBuf::from(path.trim());
     if path.trim().is_empty() {
@@ -149,6 +178,7 @@ fn main() {
             scan_models,
             ports,
             set_window_theme,
+            win_action,
             open_folder,
             control,
             ready,
