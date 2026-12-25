@@ -226,6 +226,7 @@ button.red{background:var(--red);border-color:var(--red);color:#fff;font-weight:
 }
 .cctv-grid.layout-1x1{grid-template-columns:1fr;grid-template-rows:1fr}
 .cctv-grid.layout-2x2{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr))}
+.cctv-grid.layout-3x2{grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr))}
 .cctv-grid.layout-1p5{grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(3,minmax(0,1fr))}
 .cctv-grid.layout-1p5 .cctv-pane:first-child{grid-column:1 / 3;grid-row:1 / 3}
 .cctv-grid.layout-3x3{grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(3,minmax(0,1fr))}
@@ -420,6 +421,11 @@ dialog .x:hover{color:var(--text);background:var(--hover)}
 dialog dl{display:grid;grid-template-columns:90px 1fr;gap:6px 12px;margin:0}
 dialog dt{color:var(--low)}
 dialog dd{margin:0;font-weight:600}
+.about-upd-bar{
+  margin-top:14px;padding-top:12px;border-top:1px solid var(--edge-soft);
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+}
+.about-upd-status{font-size:11.5px;color:var(--low);flex:1;min-width:0}
 .dlg-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}
 .dlg-grid.three{grid-template-columns:repeat(3,1fr)}
 .dlg-grid label{display:flex;flex-direction:column;gap:4px;font-size:11.5px;color:var(--low)}

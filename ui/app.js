@@ -67,7 +67,6 @@ function safeJsonParse(raw, fallback) {
 document.querySelectorAll(".x").forEach(x => {
   x.onclick = () => x.closest("dialog").close("no");
 });
-on("about", () => $("author").showModal());
 
 document.addEventListener("click", ev => {
   if (!ev.target.closest(".split-wrap")) {
@@ -139,7 +138,7 @@ let saveDyn = localStorage.sgSaveDyn !== "0";
 let saveScope = localStorage.sgSaveScope === "1";
 
 // 监控分屏与时间窗
-let layoutMode = ["1x1", "2x2", "1p5", "3x3"].includes(localStorage.sgLayout) ? localStorage.sgLayout : "2x2";
+let layoutMode = ["1x1", "2x2", "3x2", "1p5", "3x3"].includes(localStorage.sgLayout) ? localStorage.sgLayout : "2x2";
 let maximizedPaneId = null;
 let timeWinMode = localStorage.sgTimeWinMode === "full" ? "full" : "roll";
 let timeWinSec = Math.max(0.5, Math.min(3600, Number(localStorage.sgTimeWinSec) || 5));
@@ -348,7 +347,7 @@ function visiblePaneList() {
     if (hit) return [hit];
     maximizedPaneId = null;
   }
-  const n = layoutMode === "1x1" ? 1 : layoutMode === "2x2" ? 4 : layoutMode === "1p5" ? 6 : 9;
+  const n = layoutMode === "1x1" ? 1 : layoutMode === "2x2" ? 4 : (layoutMode === "3x2" || layoutMode === "1p5") ? 6 : 9;
   return panes.slice(0, n);
 }
 
@@ -1740,12 +1739,21 @@ on("menuResetLayout", () => {
 on("menuDaq", async () => { $("settingsMenu").hidden = true; await openDevices(); });
 on("menuOpenRun", async () => { $("settingsMenu").hidden = true; const d = await pickDir(); if (d) await playback(d); });
 on("menuFolder", async () => { $("settingsMenu").hidden = true; const d = await pickDir(); if (d) { folder = localStorage.folder = d; log("归档根目录 · " + d); } });
-on("menuUpdate", () => { $("settingsMenu").hidden = true; return checkUpdate(false); });
+on("menuAbout", () => {
+  $("settingsMenu").hidden = true;
+  show("aboutUpdStatus", t("about.updHint"));
+  $("author").showModal();
+});
+on("btnAboutCheckUpd", async () => {
+  if (running || saving || pending) { show("aboutUpdStatus", "运行或归档期间暂不检查更新"); return; }
+  show("aboutUpdStatus", lang === "en" ? "Checking GitHub Releases…" : "正在检查 GitHub Releases…");
+  await checkUpdate(false, true);
+});
 
 // ========== 防呆状态同步 ==========
 function sync() {
   const busy = running || saving || pending;
-  for (const k of ["open", "modelList", "speed", "tail", "install", "replay", "retry", "menuDaq", "menuOpenRun", "menuFolder", "menuUpdate", "chkSaveSg", "chkSaveDyn", "chkSaveScope", "reset"]) {
+  for (const k of ["open", "modelList", "speed", "tail", "install", "replay", "retry", "menuDaq", "menuOpenRun", "menuFolder", "btnAboutCheckUpd", "chkSaveSg", "chkSaveDyn", "chkSaveScope", "reset"]) {
     if ($(k)) $(k).disabled = busy;
   }
   $("connect").disabled = pending || running || saving;
@@ -1792,21 +1800,28 @@ function releaseUpdater() {
 $("update").addEventListener("close", () => {
   if ($("update").returnValue !== "installing") releaseUpdater();
 });
-async function checkUpdate(silent) {
+async function checkUpdate(silent, fromAbout = false) {
   if (checkingUpdate || $("update").open) return;
   checkingUpdate = true;
   try {
     if (!silent) log("检查 GitHub Releases 更新中 …");
     const next = await T.updater.check({ timeout: 12000 });
-    if (!next) { if (!silent) log(t("log.upToDate")); return; }
+    if (!next) {
+      if (fromAbout) show("aboutUpdStatus", t("log.upToDate"));
+      if (!silent) log(t("log.upToDate"));
+      return;
+    }
     if ($("update").open) { if (typeof next.close === "function") next.close().catch(() => {}); return; }
     releaseUpdater();
     updater = next;
     show("version", t("app.title") + " v" + updater.version);
     show("notes", updater.body || "发现新版本，点击下方按钮自动更新并重启。");
+    if (fromAbout) $("author").close();
     if (!running && !pending && !saving) $("update").showModal();
-  } catch (e) { if (!silent) log("更新检查失败 · " + e, true); }
-  finally { checkingUpdate = false; }
+  } catch (e) {
+    if (fromAbout) show("aboutUpdStatus", "检查失败 · " + e);
+    if (!silent) log("更新检查失败 · " + e, true);
+  } finally { checkingUpdate = false; }
 }
 on("install", () => work(async () => {
   if (running || saving || !updater) return;

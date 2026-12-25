@@ -19,7 +19,9 @@ window.SG_I18N = {
     "menu.daq": "外设与示波器设置…",
     "menu.openRun": "打开历史批次…",
     "menu.folder": "默认归档目录…",
+    "menu.about": "关于与检查更新…",
     "menu.update": "检查软件更新",
+    "about.updHint": "点击按钮检查 GitHub Releases 最新版本",
 
     "opt.selectModel": "— 选择或拖入 .slx 模型 —",
     "opt.speedNone": "未映射（始终锁定）",
@@ -219,7 +221,9 @@ window.SG_I18N = {
     "menu.daq": "DAQ & Oscilloscope Setup…",
     "menu.openRun": "Open Archived Run…",
     "menu.folder": "Archive Directory…",
+    "menu.about": "About & Updates…",
     "menu.update": "Check for Updates",
+    "about.updHint": "Check GitHub Releases for new versions",
 
     "opt.selectModel": "— Select or Drop .slx Model —",
     "opt.speedNone": "Unmapped (Locked)",

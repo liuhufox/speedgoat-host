@@ -67,6 +67,7 @@
     <div class="seg-pill" id="layoutBar" title="监控多画面分屏模式（双击任意画面可瞬间全屏放大/退回）">
       <button id="btnLay1x1" data-layout="1x1" title="单屏全屏 1×1">▢ 1×1</button>
       <button id="btnLay2x2" data-layout="2x2" class="active" title="四分屏 2×2">⊞ 2×2</button>
+      <button id="btnLay3x2" data-layout="3x2" title="宽屏六分屏（横3列 × 竖2行）">◫ 3×2</button>
       <button id="btnLay1p5" data-layout="1p5" title="主副屏 1大5小">◰ 1+5</button>
       <button id="btnLay3x3" data-layout="3x3" title="九宫格 3×3">▦ 3×3</button>
     </div>
@@ -113,10 +114,10 @@
         <button id="menuDaq" class="menu-item"><span class="menu-chk"></span><span data-i18n="menu.daq">外设与示波器设置…</span></button>
         <button id="menuOpenRun" class="menu-item"><span class="menu-chk"></span><span data-i18n="menu.openRun">打开历史批次…</span></button>
         <button id="menuFolder" class="menu-item"><span class="menu-chk"></span><span data-i18n="menu.folder">默认归档目录…</span></button>
-        <button id="menuUpdate" class="menu-item"><span class="menu-chk"></span><span data-i18n="menu.update">检查软件更新</span></button>
+        <hr class="menu-sep">
+        <button id="menuAbout" class="menu-item"><span class="menu-chk">ℹ</span><span data-i18n="menu.about">关于与检查更新…</span></button>
       </div>
     </div>
-    <button id="about" class="pill-btn" data-i18n="top.author">作者</button>
   </div>
 </header>
 
@@ -256,7 +257,7 @@
   </div>
 </div>
 
-<!-- 弹窗：作者 -->
+<!-- 弹窗：关于（含作者信息与在线检查更新） -->
 <dialog id="author">
   <button class="x" aria-label="关闭">×</button>
   <div class="author-head">
@@ -271,6 +272,10 @@
     <dt data-i18n="author.created">创建日期</dt><dd>2026-12-24</dd>
     <dt data-i18n="author.updated">更新日期</dt><dd>2026-12-25</dd>
   </dl>
+  <div class="about-upd-bar">
+    <span id="aboutUpdStatus" class="about-upd-status" data-i18n="about.updHint">点击右侧按钮检查 GitHub Releases 最新版本</span>
+    <button id="btnAboutCheckUpd" class="primary" data-i18n="menu.update">检查软件更新</button>
+  </div>
 </dialog>
 
 <!-- 弹窗：高速强制急停二次确认 -->
