@@ -59,6 +59,17 @@ fn has_irq_schema(dir: &Path) -> bool {
         || dir.join("pwm_adc_sync/mpcc_ft_irq_log_schema.m").is_file()
 }
 
+fn resolve_meta_dir(dir: &Path, stem: &str) -> std::path::PathBuf {
+    let sub = dir.join("slrt_build");
+    if sub.join(format!("{stem}bio.m")).is_file()
+        || sub.join(format!("{stem}pt.m")).is_file()
+        || sub.join(format!("{stem}.mldatx")).is_file()
+    {
+        return sub;
+    }
+    dir.to_path_buf()
+}
+
 fn walk_slx(base: &Path, dir: &Path, depth: usize, out: &mut Vec<ModelItem>) {
     if depth > 5 {
         return;
@@ -70,7 +81,17 @@ fn walk_slx(base: &Path, dir: &Path, depth: usize, out: &mut Vec<ModelItem>) {
         let p = entry.path();
         if p.is_dir() {
             let folder = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if matches!(folder, "file_scopes" | "slprj" | ".git" | "pwm_adc_sync") {
+            if matches!(
+                folder,
+                "file_scopes"
+                    | "slprj"
+                    | ".git"
+                    | "pwm_adc_sync"
+                    | "fpga_io397"
+                    | "rs485_sfun"
+                    | "slrt_build"
+                    | "assets"
+            ) {
                 continue;
             }
             walk_slx(base, &p, depth + 1, out);
@@ -83,8 +104,9 @@ fn walk_slx(base: &Path, dir: &Path, depth: usize, out: &mut Vec<ModelItem>) {
                 continue;
             };
             let parent = p.parent().unwrap_or(dir);
-            let has_meta = parent.join(format!("{stem}bio.m")).is_file()
-                && parent.join(format!("{stem}pt.m")).is_file();
+            let meta_dir = resolve_meta_dir(parent, stem);
+            let has_meta = meta_dir.join(format!("{stem}bio.m")).is_file()
+                && meta_dir.join(format!("{stem}pt.m")).is_file();
             let irq = has_irq_schema(parent);
             let rel = parent
                 .strip_prefix(base)
@@ -775,43 +797,60 @@ pub fn read(file: &Path) -> Res<Model> {
         obs: parse_cell_strings(&init_text, "HOST_OBS_SIGNALS"),
     };
 
-    let mut signals = parse(&dir.join(format!("{name}bio.m")), "bio")?;
-    let tp_set = parse_test_points(&dir.join(format!("{name}.xml")));
-    for s in &mut signals {
-        if tp_set.contains(&s.block) || (!s.name.is_empty() && tp_set.contains(&s.name)) {
-            s.test_point = true;
-        }
-    }
+    let meta_dir = resolve_meta_dir(dir, &name);
+    let bio_path = meta_dir.join(format!("{name}bio.m"));
+    let pt_path = meta_dir.join(format!("{name}pt.m"));
+    let has_bio_pt = bio_path.is_file() && pt_path.is_file();
 
-    let mut params = parse(&dir.join(format!("{name}pt.m")), "pt")?;
-    let xml_params = extract_slx_xml_params(file);
-
-    for p in &mut params {
-        let expected = p.rows * p.cols;
-        let candidate = if p.block.is_empty() {
-            vars.get(&p.name).cloned()
-        } else {
-            let leaf = p.block.rsplit('/').next().unwrap_or(&p.block).to_owned();
-            xml_params
-                .get(&(leaf, p.name.clone()))
-                .and_then(|raw| eval_matlab_value(raw, &vars))
-        };
-        if let Some(vals) = candidate {
-            if vals.len() == expected {
-                p.default_val = vals;
+    let mut signals = if has_bio_pt {
+        parse(&bio_path, "bio")?
+    } else {
+        Vec::new()
+    };
+    if !signals.is_empty() {
+        let tp_set = parse_test_points(&meta_dir.join(format!("{name}.xml")));
+        for s in &mut signals {
+            if tp_set.contains(&s.block) || (!s.name.is_empty() && tp_set.contains(&s.name)) {
+                s.test_point = true;
             }
         }
     }
 
-    let mldatx_path = dir.join(format!("{name}.mldatx"));
-    let has_mldatx = mldatx_path.is_file();
-    let needs_rebuild = match mtime(&mldatx_path) {
-        None => true,
-        Some(mt_bin) => {
-            mtime(file).is_some_and(|t| t > mt_bin)
-                || mtime(&init_path).is_some_and(|t| t > mt_bin)
-        }
+    let mut params = if has_bio_pt {
+        parse(&pt_path, "pt")?
+    } else {
+        Vec::new()
     };
+    if !params.is_empty() {
+        let xml_params = extract_slx_xml_params(file);
+        for p in &mut params {
+            let expected = p.rows * p.cols;
+            let candidate = if p.block.is_empty() {
+                vars.get(&p.name).cloned()
+            } else {
+                let leaf = p.block.rsplit('/').next().unwrap_or(&p.block).to_owned();
+                xml_params
+                    .get(&(leaf, p.name.clone()))
+                    .and_then(|raw| eval_matlab_value(raw, &vars))
+            };
+            if let Some(vals) = candidate {
+                if vals.len() == expected {
+                    p.default_val = vals;
+                }
+            }
+        }
+    }
+
+    let mldatx_path = meta_dir.join(format!("{name}.mldatx"));
+    let has_mldatx = mldatx_path.is_file();
+    let needs_rebuild = !has_bio_pt
+        || match mtime(&mldatx_path) {
+            None => true,
+            Some(mt_bin) => {
+                mtime(file).is_some_and(|t| t > mt_bin)
+                    || mtime(&init_path).is_some_and(|t| t > mt_bin)
+            }
+        };
 
     let raw_stop = extract_slx_stop_time(file);
     let stop_time = match raw_stop.as_deref() {
@@ -914,6 +953,39 @@ pub fn update_init_var(slx_file: &Path, var_name: &str, new_expr: &str) -> Res<M
     fs::write(&tmp, final_text.as_bytes()).map_err(|e| format!("写入临时文件失败：{e}"))?;
     fs::rename(&tmp, &init_path).map_err(|e| format!("更新 init.m 失败：{e}"))?;
     read(slx_file)
+}
+
+#[test]
+fn slrt_build_and_uncompiled_renamed_model() {
+    let dir = crate::test_dir("slrt_build_layout");
+    let build = dir.join("slrt_build");
+    fs::create_dir_all(&build).unwrap();
+    let slx = dir.join("custom_smc.slx");
+    fs::write(&slx, b"").unwrap();
+    fs::write(dir.join("init.m"), "Vdc = 72; % DC bus\n").unwrap();
+
+    // Before compile: no bio/pt yet -> graceful uncompiled model, needs_rebuild == true
+    let m0 = read(&slx).unwrap();
+    assert_eq!(m0.name, "custom_smc");
+    assert!(m0.signals.is_empty() && m0.params.is_empty());
+    assert!(m0.needs_rebuild && !m0.has_mldatx);
+    assert_eq!(m0.init_comments.get("Vdc").map(String::as_str), Some("DC bus"));
+
+    // After compile in slrt_build/: resolves metadata cleanly
+    fs::write(
+        build.join("custom_smcbio.m"),
+        "bio(1).blkName='CONTROL/x';\nbio(1).sigName='x';\nbio(1).portIdx=0;\nbio(1).dim=[1,1];\nbio(1).sigWidth=1;\n",
+    )
+    .unwrap();
+    fs::write(
+        build.join("custom_smcpt.m"),
+        "pt(1).blockname='CONTROL/CURRENT_LOOP/SMC/c_smc';\npt(1).paramname='Value';\npt(1).class='scalar';\npt(1).nrows=1;\npt(1).ncols=1;\n",
+    )
+    .unwrap();
+    fs::write(build.join("custom_smc.mldatx"), b"bin").unwrap();
+    let m1 = read(&slx).unwrap();
+    assert_eq!((m1.signals.len(), m1.params.len()), (1, 1));
+    assert!(m1.has_mldatx);
 }
 
 #[test]

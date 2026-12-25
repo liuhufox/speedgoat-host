@@ -1191,9 +1191,22 @@ function isGainParam(e) {
   const list = model?.host_lists?.gains || [];
   const leaf = e.block ? e.block.split("/").pop() : e.name;
   if (list.includes(leaf) || list.includes(e.name)) return true;
-  return (/pi_speed$/i.test(e.block) && ["P", "I"].includes(e.name))
+  if ((/pi_speed$/i.test(e.block) && ["P", "I"].includes(e.name))
     || /ctrl_param/i.test(leaf)
-    || /^(kp_spd|ki_spd|motion_ff_enable|kd_mpcc|kq_mpcc|kff_mpcc|umax_ratio|ki_d|ki_q|ui_ratio)$/i.test(leaf);
+    || /^(kp_spd|ki_spd|motion_ff_enable|kd_mpcc|kq_mpcc|kff_mpcc|umax_ratio|ki_d|ki_q|ui_ratio)$/i.test(leaf)) {
+    return true;
+  }
+  const b = (e.block || "").toLowerCase();
+  const lf = (leaf || "").toLowerCase();
+  const nm = (e.name || "").toLowerCase();
+  if (e.rows * e.cols === 1
+    && (b.startsWith("control/speed_loop/") || b.startsWith("control/current_loop/"))
+    && !b.includes("/id_ref") && !b.includes("/iq_ref") && !b.includes("/ref_match")
+    && !/^(vdc|rs|ld|lq|psif|p|ts_i|ts_spd|i_max|n_wrong_dir_trip_rpm|id_set|g_iq_ref|spd_u_lim)$/.test(lf)
+    && ["value", "gain", "p", "i", "d"].includes(nm)) {
+    return true;
+  }
+  return false;
 }
 function buildInitEntries() {
   const rows = model?.init || [];
@@ -1692,7 +1705,11 @@ async function openModelPath(file) {
     path = file;
     loaded = connected && targetAppName === meta.name;
     const tpCount = meta.signals.filter(s => s.test_point).length;
-    log(`已加载 ${meta.name}：${meta.signals.length} 信号（${tpCount} TestPoint）/ ${meta.params.length} 参数${meta.needs_rebuild ? " · 检测到未编译改动" : " · .mldatx 已最新"}`);
+    if (!meta.signals.length && !meta.params.length) {
+      log(`已打开 ${meta.name}（新改名或未编译模型 · 连接目标机后点击「编译并加载」即可一键生成并下载）`);
+    } else {
+      log(`已加载 ${meta.name}：${meta.signals.length} 信号（${tpCount} TestPoint）/ ${meta.params.length} 参数${meta.needs_rebuild ? " · 检测到未编译改动" : " · .mldatx 已最新"}`);
+    }
     selectModel(meta);
   } catch (e) {
     if (seq !== loadSeq) return;
@@ -1933,8 +1950,23 @@ if ($("inlinePort")) {
 const openDevices = async () => {
   await fillPorts(); $("scopeAddr").value = scopeAddr; $("autoScope").checked = saveScope;
   for (let i = 1; i <= 4; i++) { $("en" + i).checked = scopeChannels.includes(i); $("ch" + i).value = String(scopeGains[i] || 100); }
-  updateTrigHint(); $("device").showModal();
+  updateTrigHint();
+  if ($("dynDlgLed")) $("dynDlgLed").className = "led" + (port ? " on" : "");
+  show("dynDlgState", port ? `已连接 ${port}` : "未连接串口");
+  $("device").showModal();
 };
+if ($("rowDyn")) {
+  $("rowDyn").onclick = safe(async ev => {
+    if (ev.target.closest("select, button") || running || saving || pending) return;
+    await openDevices();
+  });
+}
+if ($("rowRtm")) {
+  $("rowRtm").onclick = safe(async () => {
+    if (running || saving || pending) return;
+    await openDevices();
+  });
+}
 on("apply", async () => {
   const en = [1, 2, 3, 4].filter(i => $("en" + i).checked);
   if (en.length < 1 || en.length > 3) throw Error("示波器须启用 1–3 个通道");
@@ -2140,9 +2172,16 @@ async function init() {
   }));
 
   await T.event.listen("meter_live", ({ payload: m }) => {
-    if (running || !m?.valid) return;
-    show("hudTorque", Number.isFinite(m.torque) ? m.torque.toFixed(2) : "—");
-    show("hudPower", Number.isFinite(m.power) ? m.power.toFixed(1) : "—");
+    if (!m?.valid) return;
+    if (!running) {
+      show("hudTorque", Number.isFinite(m.torque) ? m.torque.toFixed(2) : "—");
+      show("hudPower", Number.isFinite(m.power) ? m.power.toFixed(1) : "—");
+    }
+    if ($("dynDlgLed")) $("dynDlgLed").className = "led on";
+    show("dynDlgState", port ? `已锁定 ${port}` : "已锁定");
+    show("dynDlgTq", Number.isFinite(m.torque) ? m.torque.toFixed(2) : "—");
+    show("dynDlgRpm", Number.isFinite(m.shaft) ? m.shaft.toFixed(1) : "—");
+    show("dynDlgPwr", Number.isFinite(m.power) ? m.power.toFixed(1) : "—");
   });
 
   await T.event.listen("samples", ({ payload: batch }) => {

@@ -88,10 +88,11 @@ struct Round {
     last_sample: Option<Instant>,
 }
 
-fn is_allowed_running_gain(block: &str, name: &str) -> bool {
+fn is_allowed_running_gain(block: &str, name: &str, scalar_only: bool) -> bool {
     let b = block.to_ascii_lowercase();
     let n = name.to_ascii_lowercase();
-    // 严禁运行中触碰底层硬件、测速、保护、状态机工况配方或编译期常量
+    let leaf = b.rsplit('/').next().unwrap_or(&b);
+    // 严禁运行中触碰底层硬件、测速、保护、状态机工况配方、电流给定生成或编译期电机/母线常量
     if b.starts_with("hardware/")
         || b.contains("state_machine")
         || b.contains("protect")
@@ -99,19 +100,31 @@ fn is_allowed_running_gain(block: &str, name: &str) -> bool {
         || b.contains("speed_meas")
         || b.contains("speed_calc")
         || b.contains("telemetry")
+        || b.contains("/id_ref")
+        || b.contains("/iq_ref")
+        || b.contains("/ref_match")
         || n.starts_with("exp_")
-        || matches!(n.as_str(), "i_max" | "n_wrong_dir_trip_rpm" | "ts_i" | "ts_spd" | "vdc")
+        || leaf.starts_with("exp_")
+        || leaf.starts_with("cfg_")
+        || leaf.starts_with("v_to_i_scale")
+        || matches!(
+            n.as_str(),
+            "i_max" | "n_wrong_dir_trip_rpm" | "ts_i" | "ts_spd" | "vdc" | "rs" | "ld" | "lq" | "psif" | "p" | "id_set" | "g_iq_ref" | "spd_u_lim"
+        )
+        || matches!(
+            leaf,
+            "i_max" | "n_wrong_dir_trip_rpm" | "ts_i" | "ts_spd" | "vdc" | "rs" | "ld" | "lq" | "psif" | "p" | "id_set" | "g_iq_ref" | "spd_u_lim"
+        )
     {
         return false;
     }
-    let leaf = b.rsplit('/').next().unwrap_or(&b);
     if leaf == "pi_speed" && matches!(n.as_str(), "p" | "i") {
         return true;
     }
     if leaf.starts_with("ctrl_param") {
         return true;
     }
-    matches!(
+    if matches!(
         leaf,
         "kp_spd"
             | "ki_spd"
@@ -123,7 +136,13 @@ fn is_allowed_running_gain(block: &str, name: &str) -> bool {
             | "ki_d"
             | "ki_q"
             | "ui_ratio"
-    )
+    ) {
+        return true;
+    }
+    // 兼容师弟师妹在 CONTROL/SPEED_LOOP 或 CONTROL/CURRENT_LOOP 内自建任意算法（SMC/MPTC/PI）的标量 Constant/Gain 参数
+    scalar_only
+        && (b.starts_with("control/speed_loop/") || b.starts_with("control/current_loop/"))
+        && matches!(n.as_str(), "value" | "gain" | "p" | "i" | "d")
 }
 
 pub struct Host {
@@ -192,9 +211,10 @@ impl Host {
                 if self.busy {
                     let blk = q["block"].as_str().unwrap_or("");
                     let pname = q["name"].as_str().unwrap_or("");
-                    if q["allow_running_gain"] != true || !is_allowed_running_gain(blk, pname) {
+                    let is_scalar = q["value"].as_array().is_some_and(|a| a.len() == 1);
+                    if q["allow_running_gain"] != true || !is_allowed_running_gain(blk, pname, is_scalar) {
                         return Err(format!(
-                            "后端防呆拦截：运行中仅允许修改白名单控制器增益，禁止修改 {blk}/{pname}"
+                            "后端防呆拦截：运行中仅允许修改控制器增益，禁止修改 {blk}/{pname}"
                         ));
                     }
                 }
@@ -551,6 +571,17 @@ impl Host {
 }
 
 pub type Shared = Arc<Mutex<Host>>;
+
+#[cfg(test)]
+#[test]
+fn running_gain_allows_custom_student_algo_blocks_safety() {
+    assert!(is_allowed_running_gain("CONTROL/CURRENT_LOOP/SMC/c_smc", "Value", true));
+    assert!(is_allowed_running_gain("CONTROL/SPEED_LOOP/k_mptc", "Gain", true));
+    assert!(!is_allowed_running_gain("CONTROL/CURRENT_LOOP/SMC/c_smc", "Value", false));
+    assert!(!is_allowed_running_gain("CONTROL/STATE_MACHINE/EXP_SPEED_RPM", "Value", true));
+    assert!(!is_allowed_running_gain("CONTROL/CURRENT_LOOP/Vdc", "Value", true));
+    assert!(!is_allowed_running_gain("HARDWARE/PROTECT/I_MAX", "Value", true));
+}
 
 pub fn start(host: Shared, app: tauri::AppHandle) {
     thread::spawn(move || loop {

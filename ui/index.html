@@ -144,7 +144,7 @@
           <span class="plat-name" data-i18n="plat.target">Speedgoat 目标机</span>
           <small id="slrt">未连接</small>
         </div>
-        <div class="plat-row" data-tip="DYN-200 扭矩仪串口：选中 COM 口即刻实时读数；点顶栏「连接」时也会自动连接当前选中串口">
+        <div class="plat-row plat-click" id="rowDyn" data-tip="DYN-200 扭矩仪串口：选 COM 口即实时读数；点击此行空白处或名称可打开波特率、模式与小数位设置">
           <i id="ledDyn" class="led"></i>
           <span class="plat-name" data-i18n="plat.dyn">DYN-200 转矩仪</span>
           <div class="inline-port-wrap">
@@ -152,7 +152,7 @@
             <button id="btnInlineRefresh" class="xs-icon-btn" data-tip="刷新本机可用串口">↻</button>
           </div>
         </div>
-        <div class="plat-row" data-tip="R&S RTM2054 网口示波器（192.168.8.2:5025）：按需使用，仅在顶栏勾选「示波器」存盘时才在启动实验瞬间测零并触发">
+        <div class="plat-row plat-click" id="rowRtm" data-tip="R&S RTM2054 网口示波器（192.168.8.2:5025）：按需触发，点击此行可打开通道、IP 与探头档位设置">
           <i id="ledRtm" class="led"></i>
           <span class="plat-name" data-i18n="plat.rtm">R&amp;S RTM2054</span>
           <small id="rtm">按需 · 未勾存盘</small>
@@ -319,7 +319,7 @@
     <img src="mark.svg" alt="" width="36" height="36">
     <div>
       <h2 data-i18n="app.title">Speedgoat 上位机</h2>
-      <small data-i18n="author.sub">v0.6.2 · 监控分屏式半实物台架上位机</small>
+      <small data-i18n="author.sub">v0.6.3 · 无边框监控分屏式半实物台架上位机</small>
     </div>
   </div>
   <dl>
@@ -361,6 +361,12 @@
   <div class="dlg-grid">
     <label><span data-i18n="daqDlg.td">扭矩小数位</span><select id="td"></select></label>
     <label><span data-i18n="daqDlg.sd">转速小数位</span><select id="sd"></select></label>
+  </div>
+  <div class="dyn-live-bar" id="dynLiveBar">
+    <span><i id="dynDlgLed" class="led"></i> <strong id="dynDlgState">未连接串口</strong></span>
+    <span>扭矩 <strong id="dynDlgTq">—</strong> N·m</span>
+    <span>轴转速 <strong id="dynDlgRpm">—</strong> rpm</span>
+    <span>功率 <strong id="dynDlgPwr">—</strong> W</span>
   </div>
   <div class="subhead">
     <h3 data-i18n="daqDlg.rtmTitle">R&amp;S RTM2054 示波器 · Raw TCP 5025（用于高频开关纹波存盘）</h3>

@@ -51,6 +51,10 @@ while true
                     assert(~isempty(model), 'Inspect a model first');
                     source = model.folder;
                     addpath(source);
+                    for sub = {'pwm_adc_sync', 'fpga_io397', 'rs485_sfun', 'slrt_build'}
+                        subDir = fullfile(source, sub{1});
+                        if isfolder(subDir), addpath(subDir); end
+                    end
                     Simulink.fileGenControl('set', 'CacheFolder', cache, 'CodeGenFolder', cache, 'createDir', true);
                     if exist(fullfile(source, 'init.m'), 'file')
                         evalin('base', ['run(''' strrep(fullfile(source, 'init.m'), '''', '''''') ''')']);
@@ -60,11 +64,15 @@ while true
                     params = get_param(model.name, 'ObjectParameters');
                     if isfield(params, 'xPCisDownloadable'), set_param(model.name, 'xPCisDownloadable', 'off'); end
                     slbuild(model.name);
-                    % 同步编译产物到模型目录，确保后续快速 Load (.mldatx) 可直接使用最新包
-                    for ext = {'.mldatx', '.xml', 'bio.m', 'pt.m', 'xcp.m'}
+                    % 同步编译产物到 slrt_build（若存在）或模型根目录，确保后续快速 Load (.mldatx) 可直接使用最新包
+                    outDir = source;
+                    if isfolder(fullfile(source, 'slrt_build'))
+                        outDir = fullfile(source, 'slrt_build');
+                    end
+                    for ext = {'.mldatx', '.xml', 'bio.m', 'pt.m', 'ref.m', 'ri.m', 'xcp.m', '_xcp.m'}
                         srcArt = fullfile(cache, [model.name ext{1}]);
                         if exist(srcArt, 'file')
-                            copyfile(srcArt, fullfile(source, [model.name ext{1}]), 'f');
+                            copyfile(srcArt, fullfile(outDir, [model.name ext{1}]), 'f');
                         end
                     end
                     m = sg_parse_model_meta(fullfile(source, [model.name '.slx']));
@@ -78,8 +86,17 @@ while true
                     assertIdle();
                     assert(~isempty(model), 'Inspect a model first');
                     loaded = false;
+                    appDir = model.folder;
+                    if exist(fullfile(model.folder, 'slrt_build', [model.name '.mldatx']), 'file') == 2
+                        appDir = fullfile(model.folder, 'slrt_build');
+                    end
                     addpath(model.folder);
+                    addpath(appDir);
+                    prevLoadDir = pwd;
+                    restoreLoadDir = onCleanup(@()cd(prevLoadDir));
+                    cd(appDir);
                     tg = load(tg, model.name);
+                    clear restoreLoadDir;
                     assert(strcmp(tg.Application, model.name), 'Application mismatch');
                     managed = []; loaded = true; r.loaded = true; r.target_app = appNow(); r.stop_time = stopTimeNow();
                 case 'get_params'

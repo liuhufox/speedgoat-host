@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Speedgoat 上位机 v0.6.2 · 无边框监控分屏式真机半实物台架工作台
+   Speedgoat 上位机 v0.6.3 · 无边框监控分屏式真机半实物台架工作台
    ========================================================================== */
 :root,[data-theme="dark"]{
   color-scheme:dark;
@@ -183,6 +183,14 @@ button.red{background:var(--red);border-color:var(--red);color:#fff;font-weight:
 }
 .plat-list{padding:7px 10px;display:flex;flex-direction:column;gap:6px}
 .plat-row{display:flex;align-items:center;gap:6px;font-size:11.5px;min-height:22px}
+.plat-row.plat-click{cursor:pointer;border-radius:5px;padding:1px 3px;margin:0 -3px}
+.plat-row.plat-click:hover{background:var(--hover)}
+.dyn-live-bar{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:6px 10px;margin:2px 0 10px;border-radius:7px;
+  background:var(--card);border:1px solid var(--edge);font:11.5px Consolas,"Microsoft YaHei UI",monospace;color:var(--low);
+}
+.dyn-live-bar strong{color:var(--text)}
 .plat-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .plat-row small{color:var(--low);font:11px Consolas,"Microsoft YaHei UI",monospace;white-space:nowrap}
 .inline-port-wrap{display:inline-flex;align-items:center;gap:3px;flex-shrink:0}

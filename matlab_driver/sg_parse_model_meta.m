@@ -13,8 +13,13 @@ elseif hasFt
 else
     m.irqKind = '';
 end
-m.params = entries(fullfile(folder, [name 'pt.m']), 'pt');
-m.signals = entries(fullfile(folder, [name 'bio.m']), 'bio');
+metaDir = folder;
+if exist(fullfile(folder, 'slrt_build', [name 'bio.m']), 'file') == 2 ...
+        && exist(fullfile(folder, 'slrt_build', [name 'pt.m']), 'file') == 2
+    metaDir = fullfile(folder, 'slrt_build');
+end
+m.params = entries(fullfile(metaDir, [name 'pt.m']), 'pt');
+m.signals = entries(fullfile(metaDir, [name 'bio.m']), 'bio');
 m.init = struct;
 f = fullfile(folder, 'init.m');
 if exist(f, 'file')
