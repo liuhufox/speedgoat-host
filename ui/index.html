@@ -20,10 +20,10 @@
     </div>
   </div>
 
-  <!-- 纯真机目标机连接 -->
+  <!-- 目标机连接 -->
   <div class="tb-group">
     <span class="conn-pill"><i id="connDot" class="led"></i><span id="connText">未连接</span></span>
-    <button id="connect" class="pill-btn" data-i18n-title="btn.connectTitle" title="连接或断开 Speedgoat TargetPC1"><span id="connectLabel">连接真机</span></button>
+    <button id="connect" class="pill-btn" data-i18n-title="btn.connectTitle" title="连接或断开 Speedgoat TargetPC1"><span id="connectLabel">连接</span></button>
   </div>
 
   <!-- 模型与编译加载 -->
@@ -59,6 +59,7 @@
       <label class="chk-pill"><input type="checkbox" id="chkSaveSg" checked><span data-i18n="save.sg">SG</span></label>
       <label class="chk-pill"><input type="checkbox" id="chkSaveDyn" checked><span data-i18n="save.dyn">扭矩</span></label>
       <label class="chk-pill"><input type="checkbox" id="chkSaveScope"><span data-i18n="save.scope">示波器</span></label>
+      <button id="btnSaveDir" class="save-dir-btn" data-i18n-title="save.dirTitle" title="查看或修改数据保存位置">📁</button>
     </div>
   </div>
 
@@ -90,10 +91,6 @@
   <div class="grow"></div>
 
   <div class="tb-right">
-    <div class="seg-pill seg-sm">
-      <button id="live" class="active" data-i18n="btn.live">实时</button>
-      <button id="replay" data-i18n="btn.replay">回放</button>
-    </div>
     <div class="settings-wrap">
       <button id="settingsBtn" class="pill-btn" data-i18n-title="top.settingsTitle" title="语言、主题、刷新率与外设设置">⚙ <span data-i18n="top.settings">设置</span> ▾</button>
       <div id="settingsMenu" class="pop-menu settings-menu" hidden>
@@ -112,8 +109,7 @@
         <div class="menu-sec" data-i18n="menu.layoutSec">工作台与外设</div>
         <button id="menuResetLayout" class="menu-item"><span class="menu-chk"></span><span data-i18n="menu.resetLayout">恢复默认分屏配置</span></button>
         <button id="menuDaq" class="menu-item"><span class="menu-chk"></span><span data-i18n="menu.daq">外设与示波器设置…</span></button>
-        <button id="menuOpenRun" class="menu-item"><span class="menu-chk"></span><span data-i18n="menu.openRun">打开历史批次…</span></button>
-        <button id="menuFolder" class="menu-item"><span class="menu-chk"></span><span data-i18n="menu.folder">默认归档目录…</span></button>
+        <button id="menuFolder" class="menu-item"><span class="menu-chk"></span><span data-i18n="menu.folder">数据保存位置…</span></button>
         <hr class="menu-sep">
         <button id="menuAbout" class="menu-item"><span class="menu-chk">ℹ</span><span data-i18n="menu.about">关于与检查更新…</span></button>
       </div>
@@ -135,8 +131,12 @@
         <div class="plat-row"><i id="ledRtm" class="led"></i><span class="plat-name" data-i18n="plat.rtm">R&amp;S RTM2054</span><small id="rtm">未启用</small></div>
       </div>
       <div class="safety-fields">
-        <label class="sf-row"><span data-i18n="lbl.speedSafety">安全转速</span><select id="speed"></select></label>
-        <label class="sf-row"><span data-i18n="lbl.tailSig">尾段信号</span><select id="tail"></select></label>
+        <div class="sf-auto">
+          <span data-i18n="lbl.speedSafety">安全转速</span>
+          <strong id="speedAutoTag" class="sf-auto-val">未映射</strong>
+          <button id="btnEditSpeedSig" class="xs-btn" data-i18n="btn.change">更改</button>
+        </div>
+        <select id="speed" hidden></select>
       </div>
     </section>
 
@@ -257,6 +257,25 @@
   </div>
 </div>
 
+<!-- 弹窗：数据保存位置（自动按时间戳_模型名新建子文件夹） -->
+<dialog id="saveDirDialog" class="wide-dialog">
+  <button class="x" aria-label="关闭">×</button>
+  <h2 data-i18n="saveDlg.title">数据保存位置</h2>
+  <p data-i18n="saveDlg.desc">每次实验停机存盘时，将自动在下方根目录下按「时间戳_模型名」新建独立子文件夹，把该轮的 Speedgoat .mat、扭矩仪 .csv 与示波器 data.mat 集中存放，互不覆盖。</p>
+  <dl class="save-dl">
+    <dt data-i18n="saveDlg.root">保存根目录</dt><dd id="saveRootPreview">—</dd>
+    <dt data-i18n="saveDlg.example">子文件夹格式</dt><dd id="saveSubPreview">—</dd>
+    <dt data-i18n="saveDlg.last">最近已存目录</dt><dd id="lastSavedDirText">暂无</dd>
+  </dl>
+  <div class="actions">
+    <button id="btnOpenSaveExplorer" class="xs-btn" data-i18n="saveDlg.openExp">📂 打开文件夹</button>
+    <button id="btnResetSaveDir" class="xs-btn" data-i18n="saveDlg.resetDef">恢复默认 (模型\exp_data)</button>
+    <div class="grow"></div>
+    <button class="x" data-i18n="actDlg.cancel">关闭</button>
+    <button id="btnPickSaveDir" class="primary" data-i18n="saveDlg.pick">更改保存目录…</button>
+  </div>
+</dialog>
+
 <!-- 弹窗：关于（含作者信息与在线检查更新） -->
 <dialog id="author">
   <button class="x" aria-label="关闭">×</button>
@@ -264,7 +283,7 @@
     <img src="mark.svg" alt="" width="36" height="36">
     <div>
       <h2 data-i18n="app.title">Speedgoat 上位机</h2>
-      <small data-i18n="author.sub">v0.6.0 · 监控分屏式真机半实物台架上位机</small>
+      <small data-i18n="author.sub">v0.6.1 · 监控分屏式半实物台架上位机</small>
     </div>
   </div>
   <dl>

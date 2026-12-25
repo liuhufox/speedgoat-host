@@ -1,6 +1,5 @@
 use crate::Res;
 use serde::{Deserialize, Serialize};
-use std::{fs, path::Path};
 
 #[derive(Clone, Serialize, Deserialize, Default, Debug)]
 pub struct Point {
@@ -23,14 +22,6 @@ pub fn guard(n: Option<f64>, _tail: bool, confirmed: bool) -> Res<()> {
     } else {
         Err("STOP_LOCKED · 当前转速高于 100 rpm 或未映射实测转速（CPLD 主动短路风险）".into())
     }
-}
-
-pub fn replay_save(path: &Path, points: &[Point]) -> Res<()> {
-    fs::write(
-        path.join("replay.json"),
-        serde_json::to_vec(points).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())
 }
 
 #[test]

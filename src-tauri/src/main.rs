@@ -55,6 +55,33 @@ fn scan_models(root: Option<String>) -> Vec<model::ModelItem> {
 }
 
 #[tauri::command]
+fn set_window_theme(window: tauri::WebviewWindow, dark: bool) -> Res<()> {
+    window
+        .set_theme(Some(if dark {
+            tauri::Theme::Dark
+        } else {
+            tauri::Theme::Light
+        }))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_folder(path: String) -> Res<()> {
+    let target = PathBuf::from(path.trim());
+    if path.trim().is_empty() {
+        return Err("目录路径为空".into());
+    }
+    if !target.exists() {
+        std::fs::create_dir_all(&target).map_err(|e| format!("无法创建目录：{e}"))?;
+    }
+    std::process::Command::new("explorer.exe")
+        .arg(&target)
+        .spawn()
+        .map_err(|e| format!("无法打开资源管理器：{e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
 fn ports() -> Res<Vec<String>> {
     serialport::available_ports()
         .map(|p| p.into_iter().map(|s| s.port_name).collect())
@@ -121,6 +148,8 @@ fn main() {
             update_init_var,
             scan_models,
             ports,
+            set_window_theme,
+            open_folder,
             control,
             ready,
             trace
@@ -132,7 +161,7 @@ fn main() {
                 app.handle(),
                 &app.config().app.windows[0],
             )
-            .and_then(|b| b.build());
+            .and_then(|b| b.theme(Some(tauri::Theme::Dark)).build());
             if let Err(e) = window {
                 trace(format!("WebView2: {e}"));
                 if !std::env::args().any(|s| s == "--smoke-test") {

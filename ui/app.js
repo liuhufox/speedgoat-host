@@ -101,6 +101,7 @@ function applyTheme(next) {
   document.documentElement.setAttribute("data-theme", theme);
   show("chkThemeDark", theme === "dark" ? "✓" : "");
   show("chkThemeLight", theme === "light" ? "✓" : "");
+  invoke("set_window_theme", { dark: theme === "dark" }).catch(() => {});
   if (paneWidgets.size) renderDashboard(true);
 }
 function applyFpsMode(next, announce = false) {
@@ -155,10 +156,33 @@ if (!Array.isArray(scopeChannels) || !scopeChannels.length) scopeChannels = [2, 
 let scopeGains = safeJsonParse(localStorage.scopeGains, { 1: 100, 2: 100, 3: 100, 4: 100 });
 
 // 数据与游标
-let last = "", samples = [], data = [], replaying = false;
+let last = "", samples = [], data = [];
 let runSignalPaths = null;
 let measuring = false, cursors = [];
 let manualZoomed = false;
+
+function modelDirOf(slxPath) {
+  if (!slxPath) return "";
+  const idx = Math.max(slxPath.lastIndexOf("\\"), slxPath.lastIndexOf("/"));
+  return idx > 0 ? slxPath.slice(0, idx) : "";
+}
+function effectiveSaveRoot() {
+  if (folder && folder.trim()) return folder.trim();
+  const md = modelDirOf(path);
+  return md ? `${md}\\exp_data` : "文档\\Speedgoat";
+}
+function updateSaveDirHints() {
+  const root = effectiveSaveRoot();
+  if ($("btnSaveDir")) $("btnSaveDir").title = `数据保存位置：${root}（点击查看或修改）`;
+  show("saveRootPreview", root + (folder ? " (自定义)" : " (默认跟随模型)"));
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15).replace("T", "_");
+  show("saveSubPreview", `${root}\\${stamp}_${model?.name || "model"}\\`);
+  show("lastSavedDirText", last || "暂无");
+}
+function openSaveDirDialog() {
+  updateSaveDirHints();
+  $("saveDirDialog").showModal();
+}
 
 // 监控画布状态
 const sdiColors = ["#3b82f6", "#f59e0b", "#10b981", "#8b5cf6", "#06b6d4", "#ef4444", "#ec4899"];
@@ -1425,14 +1449,26 @@ function selectModel(m, keepPanes = false) {
   const speedPaths = scalarSignals
     .filter(e => /^(n_meas|speed_meas|rpm_meas|n_fb|speed_fb|speed_rpm|n_act|omega_rpm)$/i.test(e.block.split("/").pop() || e.name || ""))
     .map(e => [e.block, e.block.split("/").pop() + " · " + e.id]);
-  const tailPaths = scalarSignals.map(e => [e.block, bioDisplayName(e) + " · " + e.id]);
   if (view.speed && !speedPaths.some(([p]) => p === view.speed)) view.speed = speedSig?.block || "";
   options("speed", [["", t("opt.speedNone")], ...speedPaths], view.speed);
-  options("tail", [["", t("opt.tailNone")], ...tailPaths], view.tail);
-  for (const k of ["speed", "tail"]) {
-    $(k).title = $(k).value;
-    $(k).onchange = () => { view[k] = $(k).title = $(k).value; persist(); };
-  }
+  const syncSpeedTag = () => {
+    const v = $("speed").value;
+    const tag = $("speedAutoTag");
+    if (v) {
+      tag.textContent = `${v.split("/").pop()} ✓`;
+      tag.title = v;
+      tag.className = "sf-auto-val";
+    } else {
+      tag.textContent = lang === "en" ? "Unmapped" : "未自动匹配";
+      tag.title = "";
+      tag.className = "sf-auto-val warn";
+    }
+    $("speed").hidden = !!v;
+  };
+  syncSpeedTag();
+  $("speed").onchange = () => { view.speed = $("speed").title = $("speed").value; persist(); syncSpeedTag(); };
+  $("btnEditSpeedSig").onclick = () => { $("speed").hidden = !$("speed").hidden; };
+  updateSaveDirHints();
 
   params = {}; initial = {}; syncedIds = new Set();
   for (const p of m.params) {
@@ -1606,14 +1642,12 @@ on("force", async () => { if (!$("isolated").checked) return; $("confirmStop").c
 on("start", () => work(async () => {
   const startSeq = loadSeq;
   const speedPath = $("speed").value;
-  const tailPath = $("tail").value;
   const saveSummary = [saveSg ? "Speedgoat 10kHz" : null, saveDyn && port ? "DYN-200 扭矩" : null, saveScope ? "RTM2054 示波器" : null].filter(Boolean).join(" + ") || "仅屏幕查看（不落盘）";
-  if (!await confirmAction("启动真机实验", `模型：${model.name}\n安全转速通道：${speedPath || "未映射（维持高速锁定）"}\n停机存盘：${saveSummary}${saveScope ? "\n\n示波器测零期间请确保电机静止。" : ""}`, "启动实验")) return;
+  if (!await confirmAction("启动实验", `模型：${model.name}\n安全转速通道：${speedPath || "未映射（维持高速锁定）"}\n停机存盘：${saveSummary}\n保存目录：${effectiveSaveRoot()}${saveScope ? "\n\n示波器测零期间请确保电机静止。" : ""}`, "启动实验")) return;
   if (startSeq !== loadSeq || !loaded) { log("模型状态已变化，本次启动已取消", true); return; }
 
-  samples = []; data = []; replaying = false; armedStop = false; manualZoomed = false;
+  samples = []; data = []; armedStop = false; manualZoomed = false;
   runGainLocked = true; // 每次启动实验自动重新锁死运行中调参防误触
-  $("live").classList.add("active"); $("replay").classList.remove("active");
   const bioKeys = collectActiveBioKeys();
   runSignalPaths = bioKeys.map(k => k.slice(4));
   const rpcSignals = runSignalPaths.map(bp => {
@@ -1624,35 +1658,40 @@ on("start", () => work(async () => {
   log(saveScope ? "示波器测零与预触发布防中 …" : "正在启动 Speedgoat 实时实验 …");
   const gains = scopeChannels.map(ch => scopeGains[ch] || 100);
   const dir = await request("start", {
-    folder, save_sg: saveSg, save_dyn: saveDyn, save_scope: saveScope,
+    folder, model_dir: modelDirOf(path), model_name: model.name,
+    save_sg: saveSg, save_dyn: saveDyn, save_scope: saveScope,
     scope_addr: scopeAddr, scope_channels: scopeChannels, gain: gains,
-    speed: speedPath, tail: tailPath, signals: rpcSignals
+    speed: speedPath, tail: "", signals: rpcSignals
   });
   last = dir || "";
+  updateSaveDirHints();
   running = true;
   renderTable(); renderTree(); renderPresets();
   log("运行中 · " + (dir || "实时监看模式（不落盘）"));
   setPhase("Running");
 }));
 
-on("live", () => {
-  replaying = false; $("live").classList.add("active"); $("replay").classList.remove("active");
-  data = samples;
-  manualZoomed = false;
-  renderDashboard(false);
-  setPhase(running ? "Running" : samples.length ? "Done" : "Idle");
-});
-async function playback(dir) {
-  const rows = await request("replay", dir ? { dir } : {});
-  if (!rows.length) throw Error("该批次无回放数据");
-  replaying = true; $("replay").classList.add("active"); $("live").classList.remove("active");
-  data = rows;
-  manualZoomed = false;
-  renderDashboard(false);
-  setPhase("Replay"); log("历史回放 · " + (dir || last));
-}
-on("replay", () => playback(last));
 const pickDir = () => T.dialog.open({ directory: true, multiple: false });
+on("btnSaveDir", openSaveDirDialog);
+on("btnPickSaveDir", async () => {
+  const d = await pickDir();
+  if (d) {
+    folder = localStorage.folder = d;
+    updateSaveDirHints();
+    log("自定义数据保存根目录 · " + d);
+  }
+});
+on("btnResetSaveDir", () => {
+  folder = "";
+  localStorage.removeItem("folder");
+  updateSaveDirHints();
+  log("已恢复默认保存目录（当前模型目录下的 exp_data）");
+});
+on("btnOpenSaveExplorer", async () => {
+  const target = last || effectiveSaveRoot();
+  if (!target || target.startsWith("文档\\")) throw Error("请先选择一个本地模型或自定义保存目录");
+  await invoke("open_folder", { path: target });
+});
 on("retry", async () => { await request("retry_export"); log("已重新导出 File Scope"); $("retry").hidden = true; });
 
 // ========== 外设设置 ==========
@@ -1705,7 +1744,6 @@ function applyLang(next, announce = false) {
   options("mode", [[3, t("opt.mode3")], [0, t("opt.mode0")]], modeVal);
   if ($("modelList").options.length) $("modelList").options[0].text = t("opt.selectModel");
   if ($("speed").options.length) $("speed").options[0].text = t("opt.speedNone");
-  if ($("tail").options.length) $("tail").options[0].text = t("opt.tailNone");
   if ($("port").options.length && $("port").options[0].value === "") $("port").options[0].text = t("opt.portOff");
 
   setPhase(currentPhase);
@@ -1737,8 +1775,7 @@ on("menuResetLayout", () => {
   log(t("log.layoutReset"));
 });
 on("menuDaq", async () => { $("settingsMenu").hidden = true; await openDevices(); });
-on("menuOpenRun", async () => { $("settingsMenu").hidden = true; const d = await pickDir(); if (d) await playback(d); });
-on("menuFolder", async () => { $("settingsMenu").hidden = true; const d = await pickDir(); if (d) { folder = localStorage.folder = d; log("归档根目录 · " + d); } });
+on("menuFolder", () => { $("settingsMenu").hidden = true; openSaveDirDialog(); });
 on("menuAbout", () => {
   $("settingsMenu").hidden = true;
   show("aboutUpdStatus", t("about.updHint"));
@@ -1753,7 +1790,7 @@ on("btnAboutCheckUpd", async () => {
 // ========== 防呆状态同步 ==========
 function sync() {
   const busy = running || saving || pending;
-  for (const k of ["open", "modelList", "speed", "tail", "install", "replay", "retry", "menuDaq", "menuOpenRun", "menuFolder", "btnAboutCheckUpd", "chkSaveSg", "chkSaveDyn", "chkSaveScope", "reset"]) {
+  for (const k of ["open", "modelList", "speed", "btnEditSpeedSig", "install", "retry", "menuDaq", "menuFolder", "btnSaveDir", "btnAboutCheckUpd", "chkSaveSg", "chkSaveDyn", "chkSaveScope", "reset"]) {
     if ($(k)) $(k).disabled = busy;
   }
   $("connect").disabled = pending || running || saving;
@@ -1842,7 +1879,7 @@ on("install", () => work(async () => {
 let paintScheduled = false;
 let lastPaintMs = 0;
 function scheduleFramePaint() {
-  if (paintScheduled || replaying) return;
+  if (paintScheduled) return;
   paintScheduled = true;
   const tick = now => {
     if (fpsMode === "60hz" && now - lastPaintMs < 16.2) {
@@ -1879,7 +1916,7 @@ async function init() {
   }));
 
   await T.event.listen("meter_live", ({ payload: m }) => {
-    if (running || replaying || !m?.valid) return;
+    if (running || !m?.valid) return;
     show("hudTorque", Number.isFinite(m.torque) ? m.torque.toFixed(2) : "—");
     show("hudPower", Number.isFinite(m.power) ? m.power.toFixed(1) : "—");
   });

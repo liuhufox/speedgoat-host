@@ -2,7 +2,7 @@ use crate::{
     bridge::Bridge,
     dyn200::{Config, Decoder, Recorder, Sample},
     rtm::Scope,
-    types::{guard, replay_save, Point},
+    types::{guard, Point},
     Res,
 };
 use serde_json::{json, Value};
@@ -266,10 +266,33 @@ impl Host {
                 let dir = if need_dir {
                     let root = q["folder"]
                         .as_str()
-                        .filter(|s| !s.is_empty())
+                        .filter(|s| !s.trim().is_empty())
                         .map(PathBuf::from)
+                        .or_else(|| {
+                            q["model_dir"]
+                                .as_str()
+                                .filter(|s| !s.trim().is_empty())
+                                .map(|m| PathBuf::from(m).join("exp_data"))
+                        })
                         .unwrap_or(default);
-                    let d = root.join(chrono::Local::now().format("%Y%m%d_%H%M%S_%3f").to_string());
+                    let raw_tag = q["model_name"].as_str().unwrap_or("run");
+                    let model_tag: String = raw_tag
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                        .take(48)
+                        .collect();
+                    let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
+                    let base_name = if model_tag.is_empty() {
+                        stamp
+                    } else {
+                        format!("{stamp}_{model_tag}")
+                    };
+                    let mut d = root.join(&base_name);
+                    let mut suffix = 2u32;
+                    while d.exists() {
+                        d = root.join(format!("{base_name}_{suffix}"));
+                        suffix += 1;
+                    }
                     fs::create_dir_all(&d).map_err(|e| e.to_string())?;
                     Some(d)
                 } else {
@@ -351,18 +374,6 @@ impl Host {
             "retry_export" => {
                 let path = self.last.as_ref().ok_or("缺少批次")?.clone();
                 self.rpc("export_run", json!({"dir": path}))
-            }
-            "replay" => {
-                let dir = q["dir"]
-                    .as_str()
-                    .map(PathBuf::from)
-                    .or_else(|| self.last.clone())
-                    .ok_or("暂无归档")?;
-                let data: Vec<Point> = serde_json::from_slice(
-                    &fs::read(dir.join("replay.json")).map_err(|e| e.to_string())?,
-                )
-                .map_err(|e| e.to_string())?;
-                Ok(json!(data))
             }
             _ => Err("未知指令".into()),
         }
@@ -518,9 +529,6 @@ impl Host {
                 }
             }
             if r.save_sg {
-                if let Err(e) = replay_save(&dir, &r.points) {
-                    errors.push(e)
-                }
                 if let Err(e) = self.rpc("export_run", json!({"dir": dir})) {
                     errors.push(e)
                 }
