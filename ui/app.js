@@ -120,7 +120,7 @@ function applyFpsMode(next, announce = false) {
 function emptyModel(name = "") {
   return {
     name: name || (lang === "en" ? "No model selected" : "未选择模型"),
-    signals: [], params: [], irq: false, has_mldatx: false, needs_rebuild: false,
+    signals: [], params: [], irq: false, has_mldatx: false, needs_rebuild: false, stop_time: null,
     init: [], init_comments: {}, host_lists: { gains: [], recipe: [], build: [], obs: [] }
   };
 }
@@ -128,7 +128,7 @@ function emptyModel(name = "") {
 let connected = false, loaded = false, running = false, saving = false, pending = false;
 let locked = true, armedStop = false, stopBusy = false;
 let runGainLocked = true; // 运行中控制器增益默认上锁，防误触
-let targetAppName = "";
+let targetAppName = "", targetStopTime = null;
 let path = "", port = "";
 let model = emptyModel(), scannedModels = [], loadSeq = 0;
 let view = null, key = "", params = {}, initial = {}, syncedIds = new Set();
@@ -906,6 +906,61 @@ function applyTimeWindow(u, rows) {
   }
 }
 
+function getParamVecByLeaf(leafName) {
+  const e = (model?.params || []).find(p => {
+    const lf = p.block ? p.block.split("/").pop() : p.name;
+    return lf === leafName || p.name === leafName;
+  });
+  if (!e) return null;
+  const v = params[e.id] && params[e.id].length ? params[e.id] : e.default_val;
+  return v && v.length ? v : null;
+}
+
+function computeOnlineRecipeStopTime() {
+  const speeds = getParamVecByLeaf("EXP_SPEED_RPM");
+  const repeats = getParamVecByLeaf("EXP_REPEAT_COUNT");
+  const torques = getParamVecByLeaf("EXP_TORQUE_PCT");
+  if (!speeds || !repeats || !torques || speeds.length !== repeats.length || speeds.length !== torques.length) return null;
+  const n = speeds.length;
+  const stage = getParamVecByLeaf("EXP_STAGE_HOLD_S");
+  const motion = getParamVecByLeaf("EXP_MOTION_TABLE");
+  const prep = getParamVecByLeaf("EXP_PREP_EVENTS_S");
+  const timing = getParamVecByLeaf("EXP_TIMING_S");
+  const tPrep = prep && prep.length >= 6 ? prep[5] : 2.0;
+  const zeroHold = timing && timing.length >= 2 ? timing[1] : 1.0;
+  const gapRep = timing && timing.length >= 3 ? timing[2] : 2.0;
+  const gapSpd = timing && timing.length >= 4 ? timing[3] : 3.0;
+  let tSmall = 0, tGaps = 0, enabled = 0;
+  for (let i = 0; i < n; i++) {
+    const rep = repeats[i];
+    if (!Number.isFinite(rep) || rep <= 0) continue;
+    enabled++;
+    tGaps += Math.max(rep - 1, 0) * (zeroHold + gapRep - tPrep);
+    const a = motion && motion.length >= 2 * n ? motion[i] : 500;
+    const d = motion && motion.length >= 2 * n ? motion[n + i] : 150;
+    if (!(a > 0 && d > 0)) return null;
+    const motionT = speeds[i] / a + speeds[i] / d;
+    const h0 = stage && stage.length >= 3 * n ? stage[i] : 6.0;
+    const h1 = stage && stage.length >= 3 * n ? stage[n + i] : 8.0;
+    const h2 = stage && stage.length >= 3 * n ? stage[2 * n + i] : 2.0;
+    const holdT = torques[i] > 1e-9 ? (h0 + h1 + h2) : h0;
+    tSmall += rep * (tPrep + motionT + holdT);
+  }
+  if (!enabled) return null;
+  tGaps += Math.max(enabled - 1, 0) * (zeroHold + gapSpd - tPrep);
+  const total = tSmall + tGaps + zeroHold;
+  return Number.isFinite(total) && total > 0 && total < 1e8 ? total : null;
+}
+
+function resolveTotalDuration(point = null) {
+  if (Number.isFinite(point?.stop_t) && point.stop_t > 0 && point.stop_t < 1e8) return point.stop_t;
+  const online = computeOnlineRecipeStopTime();
+  if (Number.isFinite(online) && online > 0) return online;
+  if (Number.isFinite(targetStopTime) && targetStopTime > 0 && targetStopTime < 1e8) return targetStopTime;
+  if (Number.isFinite(model?.stop_time) && model.stop_time > 0 && model.stop_time < 1e8) return model.stop_time;
+  return null;
+}
+
 function updateHud(point) {
   const rpm = point?.rpm;
   show("hudRpm", Number.isFinite(rpm) ? rpm.toFixed(1) : "—");
@@ -920,7 +975,31 @@ function updateHud(point) {
   }
   show("hudTorque", point?.meter_valid && Number.isFinite(point.torque) ? point.torque.toFixed(2) : "—");
   show("hudPower", point?.meter_valid && Number.isFinite(point.power) ? point.power.toFixed(1) : "—");
-  show("hudTime", Number.isFinite(point?.t) ? point.t.toFixed(2) : "0.00");
+
+  const elapsed = Number.isFinite(point?.exec_t) ? point.exec_t : (Number.isFinite(point?.t) ? point.t : 0);
+  const total = resolveTotalDuration(point);
+  const wrap = $("hudProgWrap"), fill = $("hudProgFill");
+  show("hudTime", elapsed.toFixed(1));
+  if (Number.isFinite(total) && total > 0) {
+    const pct = Math.max(0, Math.min(100, (elapsed / total) * 100));
+    show("hudTotal", `/ ${total.toFixed(1)} s`);
+    show("hudPct", `(${Math.round(pct)}%)`);
+    if (fill) fill.style.width = `${pct.toFixed(1)}%`;
+    if (wrap) {
+      wrap.classList.toggle("is-free", false);
+      wrap.classList.toggle("is-armed", armedStop && running);
+      wrap.classList.toggle("is-done", !running && elapsed > 0 && currentPhase !== "Idle");
+    }
+  } else {
+    show("hudTotal", "/ ∞ s");
+    show("hudPct", "");
+    if (fill) fill.style.width = running ? "35%" : "0%";
+    if (wrap) {
+      wrap.classList.toggle("is-free", running);
+      wrap.classList.toggle("is-armed", armedStop && running);
+      wrap.classList.toggle("is-done", !running && elapsed > 0 && currentPhase !== "Idle");
+    }
+  }
 }
 
 function updateAllLive(point) {
@@ -1160,6 +1239,7 @@ async function writeParam(id, value) {
   if (!r.verified) throw Error("参数写入后回读不一致");
   params[id] = [r.value].flat();
   syncedIds.add(id);
+  updateHud(data.length ? data.at(-1) : null);
   log(`${e.block || "Workspace"} / ${e.name} → [${params[id].join(", ")}]`);
 }
 
@@ -1667,13 +1747,14 @@ on("connect", () => work(async () => {
   if (connected) {
     if (running || saving) throw Error("运行或归档期间禁止断开连接，请先安全停机");
     await request("disconnect");
-    connected = loaded = running = saving = armedStop = false; targetAppName = ""; port = "";
+    connected = loaded = running = saving = armedStop = false; targetAppName = ""; targetStopTime = null; port = "";
     log("已断开 Speedgoat TargetPC1");
   } else {
     log("正在后台无弹窗启动 R2019a 并连接 TargetPC1 (192.168.7.1) …");
     const r = await request("connect");
     connected = true;
     targetAppName = String(r?.target_app || "");
+    targetStopTime = Number.isFinite(r?.stop_time) && r.stop_time > 0 ? r.stop_time : null;
     const isRun = /run/i.test(String(r?.status || ""));
     running = isRun;
     if (path && !isRun) {
@@ -1708,6 +1789,7 @@ async function doBuild(andLoad, skipConfirm = false) {
     log("编译完成，正在下载 .mldatx 至 TargetPC1 …");
     const lr = await request("load_app");
     targetAppName = String(lr?.target_app || model.name);
+    targetStopTime = Number.isFinite(lr?.stop_time) && lr.stop_time > 0 ? lr.stop_time : targetStopTime;
     loaded = true;
     const ids = (model.params || []).filter(e => isGainParam(e) || isRecipeParam(e)).map(e => e.id);
     if (ids.length) await readParams(ids);
@@ -1722,6 +1804,7 @@ async function doLoadOnly(skipConfirm = false) {
   await request("inspect_model", { path });
   const lr = await request("load_app");
   targetAppName = String(lr?.target_app || model.name);
+  targetStopTime = Number.isFinite(lr?.stop_time) && lr.stop_time > 0 ? lr.stop_time : targetStopTime;
   loaded = true;
   const ids = (model.params || []).filter(e => isGainParam(e) || isRecipeParam(e)).map(e => e.id);
   if (ids.length) await readParams(ids);

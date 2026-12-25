@@ -39,6 +39,7 @@ pub struct Model {
     pub irq: bool,
     pub has_mldatx: bool,
     pub needs_rebuild: bool,
+    pub stop_time: Option<f64>,
     pub init: Vec<(String, String)>,
     pub init_comments: HashMap<String, String>,
     pub host_lists: HostLists,
@@ -572,6 +573,138 @@ fn extract_slx_xml_params(slx_path: &Path) -> HashMap<(String, String), String> 
     map
 }
 
+fn extract_slx_stop_time(slx_path: &Path) -> Option<String> {
+    let file = File::open(slx_path).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    const MAX_XML_BYTES: u64 = 16 * 1024 * 1024;
+    for idx in 0..archive.len() {
+        let Ok(entry) = archive.by_index(idx) else {
+            continue;
+        };
+        let Ok(name) = entry.name() else {
+            continue;
+        };
+        let name = name.into_owned();
+        if !(name == "simulink/blockdiagram.xml"
+            || (name.starts_with("simulink/configSet") && name.ends_with(".xml")))
+        {
+            continue;
+        }
+        if entry.size() > MAX_XML_BYTES {
+            continue;
+        }
+        let mut xml = String::new();
+        if entry.take(MAX_XML_BYTES).read_to_string(&mut xml).is_err() {
+            continue;
+        }
+        for line in xml.lines() {
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix("<P Name=\"StopTime\">") {
+                if let Some((val, _)) = rest.split_once("</P>") {
+                    let s = decode(val.trim());
+                    if !s.is_empty() {
+                        return Some(s);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn compute_recipe_stop_time(vars: &HashMap<String, Vec<f64>>) -> Option<f64> {
+    let speeds = vars.get("EXP_SPEED_RPM")?;
+    let repeats = vars.get("EXP_REPEAT_COUNT")?;
+    let torques = vars.get("EXP_TORQUE_PCT")?;
+    let n = speeds.len();
+    if n == 0 || repeats.len() != n || torques.len() != n {
+        return None;
+    }
+    let stage = vars.get("EXP_STAGE_HOLD_S");
+    let t_noload = vars
+        .get("T_NOLOAD_HOLD")
+        .and_then(|v| v.first().copied())
+        .unwrap_or(6.0);
+    let t_load = vars
+        .get("T_LOAD_HOLD")
+        .and_then(|v| v.first().copied())
+        .unwrap_or(8.0);
+    let t_unload = vars
+        .get("T_UNLOAD_HOLD")
+        .and_then(|v| v.first().copied())
+        .unwrap_or(2.0);
+    let accel = vars.get("EXP_ACCEL_RPMPS");
+    let decel = vars.get("EXP_DECEL_RPMPS");
+    let motion_tbl = vars.get("EXP_MOTION_TABLE");
+    let prep_ev = vars.get("EXP_PREP_EVENTS_S");
+    let timing = vars.get("EXP_TIMING_S");
+
+    let t_prep = vars
+        .get("T_PREP_END")
+        .and_then(|v| v.first().copied())
+        .or_else(|| prep_ev.and_then(|v| v.get(5).copied()))
+        .unwrap_or(2.0);
+    let zero_hold = vars
+        .get("EXP_ZERO_HOLD_S")
+        .and_then(|v| v.first().copied())
+        .or_else(|| timing.and_then(|v| v.get(1).copied()))
+        .unwrap_or(1.0);
+    let gap_rep = vars
+        .get("EXP_GAP_REPEAT_S")
+        .and_then(|v| v.first().copied())
+        .or_else(|| timing.and_then(|v| v.get(2).copied()))
+        .unwrap_or(2.0);
+    let gap_spd = vars
+        .get("EXP_GAP_SPEED_S")
+        .and_then(|v| v.first().copied())
+        .or_else(|| timing.and_then(|v| v.get(3).copied()))
+        .unwrap_or(3.0);
+    let ts_i = vars
+        .get("Ts_i")
+        .and_then(|v| v.first().copied())
+        .filter(|v| *v > 0.0)
+        .unwrap_or(1e-4);
+
+    let mut t_small = 0.0f64;
+    let mut t_gaps = 0.0f64;
+    let mut enabled = 0usize;
+    for i in 0..n {
+        let rep = repeats[i];
+        if rep <= 0.0 || !rep.is_finite() {
+            continue;
+        }
+        enabled += 1;
+        t_gaps += (rep - 1.0).max(0.0) * (zero_hold + gap_rep - t_prep);
+        let a = accel
+            .and_then(|v| v.get(i).copied())
+            .or_else(|| motion_tbl.and_then(|v| v.get(i).copied()))
+            .filter(|v| *v > 0.0)?;
+        let d = decel
+            .and_then(|v| v.get(i).copied())
+            .or_else(|| motion_tbl.and_then(|v| v.get(n + i).copied()))
+            .filter(|v| *v > 0.0)?;
+        let motion_t = speeds[i] / a + speeds[i] / d;
+        let (h0, h1, h2) = if let Some(st) = stage.filter(|v| v.len() >= 3 * n) {
+            (st[i], st[n + i], st[2 * n + i])
+        } else {
+            (t_noload, t_load, t_unload)
+        };
+        let hold_t = if torques[i] > 1e-9 { h0 + h1 + h2 } else { h0 };
+        t_small += rep * (t_prep + motion_t + hold_t);
+    }
+    if enabled == 0 {
+        return None;
+    }
+    t_gaps += (enabled.saturating_sub(1) as f64) * (zero_hold + gap_spd - t_prep);
+    let t_batch = t_small + t_gaps + zero_hold;
+    let t_stop = (t_batch / ts_i).ceil() * ts_i;
+    if t_stop.is_finite() && t_stop > 0.0 && t_stop < 1e8 {
+        Some(t_stop)
+    } else {
+        None
+    }
+}
+
 fn mtime(p: &Path) -> Option<SystemTime> {
     fs::metadata(p).ok().and_then(|m| m.modified().ok())
 }
@@ -680,6 +813,15 @@ pub fn read(file: &Path) -> Res<Model> {
         }
     };
 
+    let raw_stop = extract_slx_stop_time(file);
+    let stop_time = match raw_stop.as_deref() {
+        Some(s) if s.eq_ignore_ascii_case("inf") => None,
+        Some(s) => eval_scalar(s, &vars)
+            .filter(|v| v.is_finite() && *v > 0.0 && *v < 1e8)
+            .or_else(|| compute_recipe_stop_time(&vars)),
+        None => compute_recipe_stop_time(&vars),
+    };
+
     Ok(Model {
         signals,
         params,
@@ -689,6 +831,7 @@ pub fn read(file: &Path) -> Res<Model> {
         irq: has_irq_schema(dir),
         has_mldatx,
         needs_rebuild,
+        stop_time,
         host_lists,
     })
 }
@@ -771,6 +914,26 @@ pub fn update_init_var(slx_file: &Path, var_name: &str, new_expr: &str) -> Res<M
     fs::write(&tmp, final_text.as_bytes()).map_err(|e| format!("写入临时文件失败：{e}"))?;
     fs::rename(&tmp, &init_path).map_err(|e| format!("更新 init.m 失败：{e}"))?;
     read(slx_file)
+}
+
+#[test]
+fn recipe_stop_time_matches_init_formula() {
+    let mut vars: HashMap<String, Vec<f64>> = HashMap::new();
+    vars.insert("EXP_SPEED_RPM".into(), vec![200.0, 500.0, 800.0]);
+    vars.insert("EXP_REPEAT_COUNT".into(), vec![1.0, 1.0, 0.0]);
+    vars.insert("EXP_TORQUE_PCT".into(), vec![0.0, 0.0, 0.0]);
+    vars.insert("EXP_ACCEL_RPMPS".into(), vec![500.0, 500.0, 500.0]);
+    vars.insert("EXP_DECEL_RPMPS".into(), vec![150.0, 150.0, 150.0]);
+    vars.insert("T_PREP_END".into(), vec![2.0]);
+    vars.insert("EXP_ZERO_HOLD_S".into(), vec![1.0]);
+    vars.insert("EXP_GAP_REPEAT_S".into(), vec![2.0]);
+    vars.insert("EXP_GAP_SPEED_S".into(), vec![3.0]);
+    vars.insert("T_NOLOAD_HOLD".into(), vec![6.0]);
+    vars.insert("T_LOAD_HOLD".into(), vec![8.0]);
+    vars.insert("T_UNLOAD_HOLD".into(), vec![2.0]);
+    vars.insert("Ts_i".into(), vec![1e-4]);
+    let t = compute_recipe_stop_time(&vars).unwrap();
+    assert!((t - 25.0667).abs() < 1e-3, "got {t}");
 }
 
 #[test]

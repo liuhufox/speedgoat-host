@@ -399,6 +399,8 @@ impl Host {
                         r.latest.rpm = msg["rpm"].as_f64();
                         r.latest.tail = msg["tail"] == true;
                         r.latest.qpc_s = msg["qpc_s"].as_f64();
+                        r.latest.exec_t = msg["exec_t"].as_f64();
+                        r.latest.stop_t = msg["stop_t"].as_f64();
                         r.last_sample = Some(Instant::now());
                         r.latest.extra = msg["values"]
                             .as_array()
@@ -450,6 +452,8 @@ impl Host {
             {
                 p.rpm = None;
                 p.tail = false;
+                p.exec_t = None;
+                p.stop_t = None;
                 p.extra.fill(None);
             }
             p.meter_valid = false;

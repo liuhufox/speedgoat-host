@@ -37,6 +37,7 @@ while true
                     r.status = statusNow();
                     r.loaded = loaded;
                     r.target_app = appNow();
+                    r.stop_time = stopTimeNow();
                 case 'inspect_model'
                     assertIdle();
                     model = sg_parse_model_meta(q.path);
@@ -80,7 +81,7 @@ while true
                     addpath(model.folder);
                     tg = load(tg, model.name);
                     assert(strcmp(tg.Application, model.name), 'Application mismatch');
-                    managed = []; loaded = true; r.loaded = true; r.target_app = appNow();
+                    managed = []; loaded = true; r.loaded = true; r.target_app = appNow(); r.stop_time = stopTimeNow();
                 case 'get_params'
                     assertReady();
                     keys = q.indices;
@@ -141,7 +142,7 @@ while true
                     assertIdle(); assertReady();
                     for sid = managed, start(getscope(tg, sid)); end
                     start(tg);
-                    started = tic; active = true; r.status = 'running';
+                    started = tic; active = true; r.status = 'running'; r.stop_time = stopTimeNow();
                 case 'stop_run'
                     if ~strcmpi(statusNow(), 'running')
                         assertReady();
@@ -179,7 +180,7 @@ while true
             st = statusNow();
             if strcmpi(st, 'stopped')
                 active = false;
-                emit(struct('event', 'stopped', 't', toc(started)));
+                emit(struct('event', 'stopped', 't', toc(started), 'exec_t', execTimeNow()));
             else
                 [speed, tail] = measure();
                 values = cell(1, numel(selected));
@@ -187,7 +188,7 @@ while true
                     v = double(getsignal(tg, selected{k}));
                     if isempty(v), values{k} = NaN; else, values{k} = v(1); end
                 end
-                emit(struct('event', 'sample', 'rpm', speed, 'tail', tail, 't', toc(started), 'values', {values}));
+                emit(struct('event', 'sample', 'rpm', speed, 'tail', tail, 't', toc(started), 'exec_t', execTimeNow(), 'stop_t', stopTimeNow(), 'values', {values}));
             end
         catch err
             emit(struct('event', 'fault', 'error', err.message));
@@ -212,6 +213,22 @@ end
             a = char(tg.Application);
         catch
             a = '';
+        end
+    end
+    function st = stopTimeNow()
+        try
+            v = double(tg.StopTime);
+            if isscalar(v) && isfinite(v) && v > 0 && v < 1e8, st = v; else, st = []; end
+        catch
+            st = [];
+        end
+    end
+    function et = execTimeNow()
+        try
+            v = double(tg.ExecTime);
+            if isscalar(v) && isfinite(v) && v >= 0, et = v; else, et = toc(started); end
+        catch
+            et = toc(started);
         end
     end
     function assertIdle()

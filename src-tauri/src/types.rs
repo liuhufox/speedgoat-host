@@ -14,6 +14,10 @@ pub struct Point {
     pub shaft: f64,
     pub extra: Vec<Option<f64>>,
     pub qpc_s: Option<f64>,
+    #[serde(default)]
+    pub exec_t: Option<f64>,
+    #[serde(default)]
+    pub stop_t: Option<f64>,
 }
 
 pub fn guard(n: Option<f64>, _tail: bool, confirmed: bool) -> Res<()> {

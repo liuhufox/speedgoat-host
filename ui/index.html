@@ -66,11 +66,11 @@
   <!-- 监控分屏模式 -->
   <div class="tb-group">
     <div class="seg-pill" id="layoutBar" data-tip="切换多画面分屏布局（双击任意画面可全屏放大/退回，拖拽标题栏互换位置）">
-      <button id="btnLay1x1" data-layout="1x1" data-tip="单屏全屏 1×1">▢ 1×1</button>
-      <button id="btnLay2x2" data-layout="2x2" class="active" data-tip="四分屏 2×2">⊞ 2×2</button>
-      <button id="btnLay3x2" data-layout="3x2" data-tip="宽屏六分屏（横 3 列 × 竖 2 行）">◫ 3×2</button>
-      <button id="btnLay1p5" data-layout="1p5" data-tip="主副屏 1 大 5 小">◰ 1+5</button>
-      <button id="btnLay3x3" data-layout="3x3" data-tip="九宫格 3×3">▦ 3×3</button>
+      <button id="btnLay1x1" data-layout="1x1" data-tip="单屏全屏 1×1">1×1</button>
+      <button id="btnLay2x2" data-layout="2x2" class="active" data-tip="四分屏 2×2">2×2</button>
+      <button id="btnLay3x2" data-layout="3x2" data-tip="宽屏六分屏（横 3 列 × 竖 2 行）">3×2</button>
+      <button id="btnLay1p5" data-layout="1p5" data-tip="主副屏 1 大 5 小">1+5</button>
+      <button id="btnLay3x3" data-layout="3x3" data-tip="九宫格 3×3">3×3</button>
     </div>
   </div>
 
@@ -188,7 +188,10 @@
         <span class="hud-kv" data-tip="来自 Speedgoat 实时解包的电机实测转速 n_meas；≤100 rpm 绿灯允许直接停机，>100 rpm 橙灯自动转预约停机"><em data-i18n="hud.rpm">转速</em><strong id="hudRpm">—</strong><small>rpm</small><i id="hudSafeTag" class="safe-tag">—</i></span>
         <span class="hud-kv" data-tip="来自 DYN-200 扭矩仪串口的实时轴端扭矩（选好 COM 口即可查看，不依赖启动实验）"><em data-i18n="hud.torque">扭矩</em><strong id="hudTorque">—</strong><small>N·m</small></span>
         <span class="hud-kv" data-tip="来自 DYN-200 扭矩仪串口的实时机械功率"><em data-i18n="hud.power">功率</em><strong id="hudPower">—</strong><small>W</small></span>
-        <span class="hud-kv" data-tip="本轮实时实验已运行时长"><em data-i18n="hud.time">时间</em><strong id="hudTime">0.00</strong><small>s</small></span>
+        <div class="hud-prog" id="hudProgWrap" data-tip="实时实验运行进度：自动读取模型总时长 T_STOP（或目标机 StopTime），直观显示已执行秒数、总秒数与百分比">
+          <div class="hud-prog-track"><div class="hud-prog-fill" id="hudProgFill"></div></div>
+          <span class="hud-prog-txt"><strong id="hudTime">0.0</strong><span id="hudTotal">/ — s</span><em id="hudPct"></em></span>
+        </div>
       </div>
       <span id="appMetaText" class="meta-chip">未加载模型</span>
       <div class="strip-measure">
