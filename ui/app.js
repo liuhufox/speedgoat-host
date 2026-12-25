@@ -974,10 +974,29 @@ function resolveTotalDuration(point = null) {
   return null;
 }
 
-// ========== 左下角状态机工况配方快捷卡片 ==========
+// ========== 左下角状态机实验工况快捷卡片（固定台架标定 2 N·m 加载百分比） ==========
 let recipeDirty = false;
 let stagedRecipe = null;
-const lastLoadPct = [50, 75, 100];
+let fixedLoadPresets = [0, 75, 103];
+
+function isFaultTolerantModel(m) {
+  if (!m) return false;
+  if (/(^|_)ft(_|$)/i.test(m.name || "")) return true;
+  if ((m.signals || []).some(s => /FT_PWM|ft_current_recon/i.test(s.block || ""))) return true;
+  if ((m.params || []).some(p => /FT_PWM|ft_current_recon/i.test(p.block || ""))) return true;
+  return false;
+}
+
+function computeFixedLoadPresets(m, curTorques) {
+  const base = isFaultTolerantModel(m) ? [0, 74, 101] : [0, 75, 103];
+  const out = base.slice();
+  if (Array.isArray(curTorques) && curTorques.length === 3) {
+    for (let i = 1; i < 3; i++) {
+      if (Number.isFinite(curTorques[i]) && curTorques[i] > 1e-9) out[i] = curTorques[i];
+    }
+  }
+  return out;
+}
 
 function findParamEntryByLeaf(leafName) {
   return (model?.params || []).find(p => {
@@ -1004,16 +1023,20 @@ function refreshRecipeCardVisuals() {
   const lockedUi = running || saving || pending;
   const speeds = [], repeats = [], torques = [];
   for (let i = 0; i < 3; i++) {
-    const sEl = $("rcpSpd" + i), rEl = $("rcpRep" + i), cEl = $("rcpLoadChk" + i), pEl = $("rcpLoadPct" + i);
+    const sEl = $("rcpSpd" + i), rEl = $("rcpRep" + i);
+    const cEl = i > 0 ? $("rcpLoadChk" + i) : null;
     const row = $("rcpRow" + i);
-    const s = Number(sEl.value), r = Number(rEl.value), c = cEl.checked, p = c ? Number(pEl.value) : 0;
+    const s = Number(sEl.value), r = Number(rEl.value);
+    const c = !!(cEl && cEl.checked);
+    const p = c ? fixedLoadPresets[i] : 0;
     speeds.push(s); repeats.push(r); torques.push(p);
-    if (c && Number.isFinite(p) && p > 0) lastLoadPct[i] = p;
     row.classList.toggle("is-skip", !(r > 0));
     sEl.disabled = lockedUi;
     rEl.disabled = lockedUi;
-    cEl.disabled = lockedUi;
-    pEl.disabled = lockedUi || !c;
+    if (cEl) {
+      cEl.disabled = lockedUi;
+      cEl.closest(".rcp-chk")?.classList.toggle("on", c);
+    }
   }
   const dur = computeRecipeDurationFromVals(speeds, repeats, torques);
   show("recipeDurBadge", dur ? (lang === "en" ? `~${dur.toFixed(1)} s` : `预计 ${dur.toFixed(1)} s`) : "— s");
@@ -1036,16 +1059,17 @@ function syncRecipeCardFromModel() {
   const speeds = getParamVecByLeaf("EXP_SPEED_RPM") || [200, 500, 1000];
   const repeats = getParamVecByLeaf("EXP_REPEAT_COUNT") || [1, 1, 0];
   const torques = getParamVecByLeaf("EXP_TORQUE_PCT") || [0, 0, 0];
+  fixedLoadPresets = computeFixedLoadPresets(model, torques);
   const maxRpm = getRecipeMaxSpeed();
   for (let i = 0; i < 3; i++) {
     $("rcpSpd" + i).max = String(maxRpm);
     $("rcpSpd" + i).value = String(speeds[i] ?? 0);
     $("rcpRep" + i).value = String(repeats[i] ?? 0);
-    const tq = Number(torques[i] ?? 0);
-    const hasLoad = Number.isFinite(tq) && tq > 1e-9;
-    $("rcpLoadChk" + i).checked = hasLoad;
-    if (hasLoad) lastLoadPct[i] = tq;
-    $("rcpLoadPct" + i).value = hasLoad ? String(tq) : "0";
+    if (i > 0) {
+      const tq = Number(torques[i] ?? 0);
+      $("rcpLoadChk" + i).checked = Number.isFinite(tq) && tq > 1e-9;
+      show("rcpLoadLbl" + i, `${fixedLoadPresets[i]}%`);
+    }
   }
   recipeDirty = false;
   if (stagedRecipe) {
@@ -1064,13 +1088,11 @@ function readRecipeCardValues() {
   for (let i = 0; i < 3; i++) {
     const s = Number($("rcpSpd" + i).value);
     const r = Number($("rcpRep" + i).value);
-    const c = $("rcpLoadChk" + i).checked;
-    const p = c ? Number($("rcpLoadPct" + i).value) : 0;
+    const c = i > 0 && $("rcpLoadChk" + i).checked;
+    const p = c ? fixedLoadPresets[i] : 0;
     if (!Number.isFinite(s) || s < 0 || s > maxRpm) throw Error(`第 ${i + 1} 档转速需在 0～${maxRpm} rpm 之间`);
     if (!Number.isFinite(r) || r < 0 || !Number.isInteger(r)) throw Error(`第 ${i + 1} 档运行次数需为非负整数`);
     if (r > 0 && s <= 0) throw Error(`第 ${i + 1} 档次数 > 0 时，目标转速必须 > 0 rpm`);
-    if (!Number.isFinite(p) || p < 0 || p > 200) throw Error(`第 ${i + 1} 档加载转矩百分比需在 0～200% 之间`);
-    if (c && p <= 0) throw Error(`第 ${i + 1} 档已勾选加载，请填写 > 0 的转矩百分比（或取消勾选设为空载）`);
     speeds.push(s); repeats.push(r); torques.push(p);
   }
   if (!repeats.some(r => r > 0)) throw Error("至少需要保留一档运行次数 ≥ 1");
@@ -1093,11 +1115,11 @@ function formatRecipeSummary() {
 }
 
 async function applyRecipeValues({ speeds, repeats, torques }, silent = false) {
-  if (running || saving) throw Error("防呆拦截：运行中严禁修改工况配方，请先安全停机");
+  if (running || saving) throw Error("防呆拦截：运行中严禁修改实验工况，请先安全停机");
   const pSpd = findParamEntryByLeaf("EXP_SPEED_RPM");
   const pRep = findParamEntryByLeaf("EXP_REPEAT_COUNT");
   const pTrq = findParamEntryByLeaf("EXP_TORQUE_PCT");
-  if (!pSpd || !pRep || !pTrq) throw Error("当前模型不含状态机工况配方参数");
+  if (!pSpd || !pRep || !pTrq) throw Error("当前模型不含状态机实验工况参数");
   const dur = computeRecipeDurationFromVals(speeds, repeats, torques);
   if (loaded) {
     await writeParam(pSpd.id, speeds);
@@ -1109,10 +1131,10 @@ async function applyRecipeValues({ speeds, repeats, torques }, silent = false) {
     }
     stagedRecipe = null;
     recipeDirty = false;
-    setRecipeStatus(lang === "en" ? "Applied ✓" : "已下发 ✓", "ok");
+    setRecipeStatus(lang === "en" ? "Applied ✓" : "已应用 ✓", "ok");
     renderTable();
     updateHud(data.length ? data.at(-1) : null);
-    if (!silent) log(`工况配方已免编译下发：${formatRecipeSummary()}`);
+    if (!silent) log(`实验工况已免编译应用：${formatRecipeSummary()}`);
   } else {
     params[pSpd.id] = speeds.slice();
     params[pRep.id] = repeats.slice();
@@ -1122,7 +1144,7 @@ async function applyRecipeValues({ speeds, repeats, torques }, silent = false) {
     setRecipeStatus(lang === "en" ? "Staged (auto on load)" : "已暂存(加载生效)", "dirty");
     renderTable();
     updateHud(data.length ? data.at(-1) : null);
-    if (!silent) log(`工况配方已暂存（加载目标机后自动下发）：${formatRecipeSummary()}`);
+    if (!silent) log(`实验工况已暂存（加载目标机后自动下发）：${formatRecipeSummary()}`);
   }
   refreshRecipeCardVisuals();
 }
@@ -1131,7 +1153,7 @@ async function flushStagedRecipeIfAny() {
   if (!loaded || !stagedRecipe) return;
   const pendingRcp = stagedRecipe;
   await applyRecipeValues(pendingRcp, true);
-  log(`已自动下发暂存的工况配方：${formatRecipeSummary()}`);
+  log(`已自动应用暂存的实验工况：${formatRecipeSummary()}`);
 }
 
 function initRecipeCardBindings() {
@@ -1143,19 +1165,8 @@ function initRecipeCardBindings() {
     };
     $("rcpSpd" + i).oninput = onEdit;
     $("rcpRep" + i).oninput = onEdit;
-    $("rcpLoadPct" + i).oninput = onEdit;
-    $("rcpLoadChk" + i).onchange = () => {
-      const chk = $("rcpLoadChk" + i).checked;
-      const pct = $("rcpLoadPct" + i);
-      if (chk) {
-        if (!(Number(pct.value) > 0)) pct.value = String(lastLoadPct[i] || 50);
-      } else {
-        if (Number(pct.value) > 0) lastLoadPct[i] = Number(pct.value);
-        pct.value = "0";
-      }
-      onEdit();
-    };
-    for (const el of [$("rcpSpd" + i), $("rcpRep" + i), $("rcpLoadPct" + i)]) {
+    if (i > 0) $("rcpLoadChk" + i).onchange = onEdit;
+    for (const el of [$("rcpSpd" + i), $("rcpRep" + i)]) {
       el.onkeydown = ev => {
         if (ev.key === "Enter") $("btnApplyRecipe").click();
       };
@@ -1188,11 +1199,11 @@ function initRecipeCardBindings() {
         params[pTrq.id] = torques.slice();
       }
       recipeDirty = false;
-      setRecipeStatus(lang === "en" ? "Saved to init.m" : "已存 init.m", "ok");
+      setRecipeStatus(lang === "en" ? "Saved to init.m" : "已存默认", "ok");
     }
     renderTable();
     refreshRecipeCardVisuals();
-    log(`三档工况配方已写入 init.m：${formatRecipeSummary()}`);
+    log(`实验工况已存为 init.m 默认值：${formatRecipeSummary()}`);
   }));
 }
 
@@ -2123,7 +2134,7 @@ on("start", () => work(async () => {
   const speedPath = autoSpeedPath(model);
   const rcpSummary = formatRecipeSummary();
   const saveSummary = [saveSg ? "Speedgoat 10kHz" : null, saveDyn && port ? "DYN-200 扭矩" : null, saveScope ? "RTM2054 示波器" : null].filter(Boolean).join(" + ") || "仅屏幕查看（不落盘）";
-  if (!await confirmAction("启动实验", `模型：${model.name}${rcpSummary ? `\n工况配方：${rcpSummary}` : ""}\n停机安全门限：≤ 100 rpm（自动绑定 ${speedPath ? speedPath.split("/").pop() : "n_meas"}）\n停机存盘：${saveSummary}\n保存目录：${effectiveSaveRoot()}${saveScope ? "\n\n示波器测零期间请确保电机静止。" : ""}`, "启动实验")) return;
+  if (!await confirmAction("启动实验", `模型：${model.name}${rcpSummary ? `\n实验工况：${rcpSummary}` : ""}\n停机安全门限：≤ 100 rpm（自动绑定 ${speedPath ? speedPath.split("/").pop() : "n_meas"}）\n停机存盘：${saveSummary}\n保存目录：${effectiveSaveRoot()}${saveScope ? "\n\n示波器测零期间请确保电机静止。" : ""}`, "启动实验")) return;
   if (startSeq !== loadSeq || !loaded) { log("模型状态已变化，本次启动已取消", true); return; }
 
   samples = []; data = []; armedStop = false; manualZoomed = false;

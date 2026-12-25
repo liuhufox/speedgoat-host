@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Speedgoat 上位机 v0.6.5 · 无边框监控分屏式真机半实物台架工作台
+   Speedgoat 上位机 v0.6.6 · 无边框监控分屏式真机半实物台架工作台
    ========================================================================== */
 :root,[data-theme="dark"]{
   color-scheme:dark;
@@ -179,7 +179,7 @@ button.red{background:var(--red);border-color:var(--red);color:#fff;font-weight:
 .var-card{flex:1 1 110px;min-height:105px}
 .recipe-card{flex:0 0 auto}
 .rcp-body{padding:4px 8px 3px;display:flex;flex-direction:column;gap:4px}
-.rcp-grid{display:grid;grid-template-columns:18px 1fr 40px 66px;gap:4px;align-items:center}
+.rcp-grid{display:grid;grid-template-columns:18px 1fr 42px 66px;gap:4px;align-items:center}
 .rcp-head{font-size:10.5px;color:var(--low);font-weight:600;padding-bottom:1px}
 .rcp-row{transition:opacity .15s}
 .rcp-row.is-skip{opacity:.48}
@@ -193,10 +193,18 @@ button.red{background:var(--red);border-color:var(--red);color:#fff;font-weight:
   text-align:right;min-width:0;
 }
 .rcp-inp::-webkit-inner-spin-button{opacity:.5}
-.rcp-load-cell{display:flex;align-items:center;gap:4px;min-width:0}
-.rcp-load-cell input[type=checkbox]{margin:0;accent-color:var(--accent);flex:0 0 auto;cursor:pointer}
-.rcp-pct{flex:1;min-width:0}
-.rcp-pct:disabled{opacity:.42}
+.rcp-load-cell{display:flex;align-items:center;justify-content:center;height:23px}
+.rcp-noload{
+  font-size:10.5px;color:var(--low);background:var(--input);border:1px solid var(--edge-soft);
+  border-radius:5px;padding:1px 8px;line-height:17px;user-select:none;
+}
+.rcp-chk{
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;height:23px;
+  padding:0 6px;border-radius:5px;background:var(--input);border:1px solid var(--edge);
+  font:11px Consolas,monospace;color:var(--low);cursor:pointer;user-select:none;
+}
+.rcp-chk input[type=checkbox]{margin:0;accent-color:var(--accent);cursor:pointer}
+.rcp-chk.on{background:var(--accent-bg);border-color:var(--accent);color:var(--text);font-weight:600}
 .rcp-foot{
   display:flex;align-items:center;gap:5px;padding:5px 8px 7px;
   border-top:1px solid var(--edge-soft);background:var(--card-hi);
