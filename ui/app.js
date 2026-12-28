@@ -286,10 +286,23 @@ function tipForInitVar(k) {
 function initTooltips() {
   const tipEl = $("sgTip");
   if (!tipEl) return;
-  let timer = null, activeEl = null, lastX = 0, lastY = 0;
-  const hide = () => { clearTimeout(timer); timer = null; activeEl = null; tipEl.hidden = true; };
+  const hasPopover = typeof tipEl.showPopover === "function";
+  let timer = null, activeEl = null, lastX = 0, lastY = 0, shown = false;
+  const hide = () => {
+    clearTimeout(timer); timer = null; activeEl = null;
+    if (shown) {
+      shown = false;
+      if (hasPopover) { try { tipEl.hidePopover(); } catch (_) {} }
+    }
+    tipEl.hidden = true;
+  };
   const place = (x, y) => {
     tipEl.hidden = false;
+    if (hasPopover && !shown) {
+      try { tipEl.showPopover(); shown = true; } catch (_) { shown = true; }
+    } else {
+      shown = true;
+    }
     const rect = tipEl.getBoundingClientRect();
     let left = x + 12, top = y + 16;
     if (left + rect.width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - rect.width - 8);
@@ -312,7 +325,7 @@ function initTooltips() {
   });
   document.addEventListener("mousemove", ev => {
     lastX = ev.clientX; lastY = ev.clientY;
-    if (!tipEl.hidden) place(lastX, lastY);
+    if (shown) place(lastX, lastY);
   });
   document.addEventListener("mouseout", ev => {
     if (activeEl && (!ev.relatedTarget || !activeEl.contains(ev.relatedTarget))) hide();
@@ -682,6 +695,7 @@ function renderDashboard(preserveUi = false) {
     make("span", head, `#${slotIdx + 1}`, "pane-idx");
 
     const sel = make("select", head, null, "pane-preset");
+    sel.dataset.tip = "画面观测选择题：可切换转速、q/d 轴电流、六相电流、PWM 占空比、扭矩、转速表盘或自定义信号；拖拽标题栏可互换画面位置";
     const presetOrder = ["speed", "iq", "id", "phase", "duty", "torque", "gauge_rpm", "stat", "custom"];
     for (const k of presetOrder) sel.add(new Option(t("preset." + k), k));
     sel.value = pane.preset;
@@ -699,6 +713,7 @@ function renderDashboard(preserveUi = false) {
     // 相电流 / 占空比专属：合并 vs ABC/UVW 分两组切换
     if (pane.preset === "phase" || pane.preset === "duty") {
       const tog = make("div", head, null, "pane-split-tog");
+      tog.dataset.tip = "合并：六相曲线同框对比（第一套 ABC 实线 + 第二套 UVW 虚线）\n分两组：ABC 与 UVW 上下分框独立显示";
       const bMerge = make("button", tog, t("phase.merge"), !pane.split ? "active" : "");
       const bSplit = make("button", tog, t("phase.split"), pane.split ? "active" : "");
       bMerge.onclick = () => { pane.split = false; persist(); renderDashboard(true); };
@@ -734,7 +749,7 @@ function renderDashboard(preserveUi = false) {
     const legBox = make("div", head, null, "w-legend");
 
     const zBtn = make("button", head, maximizedPaneId === pane.id ? "🗗" : "⛶", "pane-zoom-btn");
-    zBtn.title = maximizedPaneId === pane.id ? "退回分屏" : "全屏放大（或双击标题栏）";
+    zBtn.dataset.tip = maximizedPaneId === pane.id ? "退回多画面分屏（或双击标题栏）" : "全屏放大当前画面（或双击标题栏）";
     zBtn.onclick = () => {
       maximizedPaneId = maximizedPaneId === pane.id ? null : pane.id;
       renderDashboard(true);
@@ -931,9 +946,10 @@ function renderPlotPane(pane, container, legBox, el, gridStroke, axisStroke, sav
     }, colsFor(data, defs), plotBox);
     applyTimeWindow(u, data);
 
-    // 仿 MATLAB 图例点击显隐单条曲线（实线/虚线真实呈现）
+    // 仿 MATLAB 图例点击显隐单条曲线（实线/虚线真实呈现 + 悬浮配色规则说明）
     defs.forEach((d, idx) => {
       const btn = make("button", legBox);
+      btn.dataset.tip = `${d.label}（${d.dash ? "虚线 · 给定参考 / 第二套 UVW" : "实线 · 实测跟随 / 第一套 ABC"}）\n单击可隐藏或显示该曲线`;
       const sw = make("i", btn, null, d.dash ? "is-dash" : "");
       sw.style.color = d.stroke;
       btn.append(d.label);
@@ -2523,6 +2539,7 @@ function renderOverviewGrid() {
 
     styled.forEach((s, idx) => {
       const btn = make("button", leg);
+      btn.dataset.tip = `${s.label}（${s.dash ? "虚线 · 给定参考 / 第二套 UVW" : "实线 · 实测跟随 / 第一套 ABC"}）\n单击可隐藏或显示该曲线；鼠标在图中水平拖动可局部放大至原采样率`;
       const sw = make("i", btn, null, s.dash ? "is-dash" : "");
       sw.style.color = s.color;
       btn.append(s.label);

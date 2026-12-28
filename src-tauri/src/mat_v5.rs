@@ -62,7 +62,9 @@ impl Mat {
 
 #[derive(Debug, Clone)]
 pub struct MatVar {
+    #[allow(dead_code)]
     pub rows: usize,
+    #[allow(dead_code)]
     pub cols: usize,
     pub data: Vec<f64>,
 }

@@ -129,8 +129,8 @@
           <i id="ledDyn" class="led"></i>
           <span class="plat-name plat-link" id="lblDyn" data-i18n="plat.dyn">DYN-200 扭矩传感器</span>
           <span class="inline-port-wrap">
-            <select id="inlinePort" class="inline-port-sel" data-i18n-title="dynDlg.port"></select>
-            <button id="btnRefreshPortInline" class="xs-icon-btn" data-i18n-title="dynDlg.refresh"><svg class="ico-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a8.2 8.2 0 1 0-.8 6M20 4v6h-6"/></svg></button>
+            <select id="inlinePort" class="inline-port-sel" data-tip="选择 DYN-200 扭矩传感器连接的 USB 串口（如 COM8）"></select>
+            <button id="btnRefreshPortInline" class="xs-icon-btn" data-tip="重新扫描本机可用 USB 串口列表"><svg class="ico-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a8.2 8.2 0 1 0-.8 6M20 4v6h-6"/></svg></button>
           </span>
           <button id="btnConnDyn" class="xs-btn plat-conn-btn" data-i18n="btn.connect">连接</button>
         </div>
@@ -154,7 +154,7 @@
       </div>
       <div class="box-search box-search-row">
         <input id="treeSearch" type="search" data-i18n-placeholder="plot.dragPlaceholder" placeholder="搜索或拖拽信号到自定义画面..." autocomplete="off">
-        <button id="btnLayerFilter" class="xs-btn active" title="默认仅显示算法层 CONTROL，点击可切换显示全部层级">仅 CONTROL</button>
+        <button id="btnLayerFilter" class="xs-btn active" data-tip="默认仅显示日常需要修改的算法层 CONTROL；点击可切换显示包含底层 HARDWARE 在内的全部层级">仅 CONTROL</button>
       </div>
       <div class="tree-body" id="treeBody"></div>
     </section>
@@ -254,20 +254,20 @@
     <section class="bottom-drawer" id="tablePane">
       <div class="drawer-head">
         <div class="mini-tabs">
-          <button id="tabGains" class="active"><span data-i18n="tab.gains">🟢 控制器调参</span> (<span id="gainCount">0</span>)</button>
-          <button id="tabRecipeOnline"><span data-i18n="tab.recipeOnline">🔵 实验工况（仅停机）</span> (<span id="recipeOnlineCount">0</span>)</button>
-          <button id="tabBuildCfg"><span data-i18n="tab.buildCfg">🟠 底层配置 (init.m·需Build)</span> (<span id="buildCfgCount">0</span>)</button>
-          <button id="tabAll"><span data-i18n="tab.all">全部参数</span> (<span id="paramCount">0</span>)</button>
-          <button id="tabLog" data-i18n="tab.syslog">系统日志</button>
+          <button id="tabGains" class="active" data-tip="免编译在线调参区：包含速度环/电流环 PI 等增益；停机可直接改，运行中点右侧解锁后也可在线微调"><span data-i18n="tab.gains">🟢 控制器调参</span> (<span id="gainCount">0</span>)</button>
+          <button id="tabRecipeOnline" data-tip="免编译但仅停机态可改：三档转速、次数、加载转矩与状态机时序；运行中强制死锁防误触"><span data-i18n="tab.recipeOnline">🔵 实验工况（仅停机）</span> (<span id="recipeOnlineCount">0</span>)</button>
+          <button id="tabBuildCfg" data-tip="编译期底层配置（来自 init.m，如 Vdc、电机参数、过流阈值）：写入后弹窗提示重新「编译并加载」生效"><span data-i18n="tab.buildCfg">🟠 底层配置 (init.m·需Build)</span> (<span id="buildCfgCount">0</span>)</button>
+          <button id="tabAll" data-tip="显示当前所选子系统（或全模型）下的全部 PT 参数"><span data-i18n="tab.all">全部参数</span> (<span id="paramCount">0</span>)</button>
+          <button id="tabLog" data-i18n="tab.syslog" data-tip="查看上位机与目标机、DYN-200、示波器的完整运行与归档日志">系统日志</button>
         </div>
-        <button id="btnRunGainLock" class="xs-btn lock-btn locked" hidden title="运行中默认锁定调参防误触；点击解锁仅放开控制器增益，转速配方始终死锁">🔒 运行已锁</button>
+        <button id="btnRunGainLock" class="xs-btn lock-btn locked" hidden data-tip="运行中默认锁定调参防误触；点击解锁仅放开白名单控制器增益，目标转速与工况配方始终死锁">🔒 运行已锁</button>
         <input id="paramSearch" class="inline-search" type="search" data-i18n-placeholder="ph.paramSearch" placeholder="搜索参数名、子系统或数组..." autocomplete="off">
         <div id="presets" class="presets"></div>
         <div class="grow"></div>
-        <button id="readPinned" class="xs-btn" hidden data-i18n="btn.readTarget">回读目标机</button>
-        <button id="snapshot" class="xs-btn" data-i18n="btn.addPreset">+ 预设</button>
-        <button id="reset" class="xs-btn" data-i18n="btn.reset">恢复初值</button>
-        <button id="btnCollapseParams" class="xs-btn" data-i18n="btn.collapse">收起</button>
+        <button id="readPinned" class="xs-btn" hidden data-i18n="btn.readTarget" data-tip="从 TargetPC1 实时回读当前在线参数值并刷新表格">回读目标机</button>
+        <button id="snapshot" class="xs-btn" data-i18n="btn.addPreset" data-tip="将当前全部控制器增益保存为一套命名预设，方便一键切换对比">+ 预设</button>
+        <button id="reset" class="xs-btn" data-i18n="btn.reset" data-tip="停机态将控制器增益一键恢复为模型初值">恢复初值</button>
+        <button id="btnCollapseParams" class="xs-btn" data-i18n="btn.collapse" data-tip="收起或展开底部参数工作台，为上方波形腾出更大空间">收起</button>
       </div>
       <div id="lockBanner" class="lock-banner" hidden></div>
       <div class="grid-wrap" id="tableWrap">
@@ -336,19 +336,27 @@
   <div class="help-sec">
     <h3 data-i18n="helpDlg.flowTitle">2. 6 步标准实验流程</h3>
     <ol class="help-list">
-      <li data-i18n="helpDlg.s1">给强电/弱电与 Speedgoat 目标机上电，在左上角「设备连接」按需分别连接 Speedgoat 目标机、DYN-200 扭矩传感器和 RTM2054 示波器。</li>
+      <li data-i18n="helpDlg.s1">给强电/弱电与 Speedgoat 目标机上电，在左上角「设备连接」按需分别连接 Speedgoat 目标机、DYN-200 扭矩传感器和 RTM2054 示波器（示波器点 ⚙ 可先做电流探头 350 ms 实时调零）。</li>
       <li data-i18n="helpDlg.s2">点击「选择模型」或直接把 normal_demo.slx / ft_demo.slx 拖进窗口，软件自动解析子系统、参数与 TestPoint 信号。</li>
       <li data-i18n="helpDlg.s3">首次或修改 init.m / 模型后点「编译并加载」；若已有最新 .mldatx，可在下拉菜单选「快速加载（3 秒）」。</li>
-      <li data-i18n="helpDlg.s4">在左下角「实验工况」设好三档转速、次数与加载方案并点「应用」，在顶栏「保存数据」按需勾选 SG / DYN-200 / 示波器（不勾则仅看波形、秒停不落盘）。</li>
+      <li data-i18n="helpDlg.s4">在左下角「实验工况」设好三档转速、次数与加载方案并点「应用」；顶栏「保存数据」默认全不勾选（秒停不落盘），正式录波时按需勾选 SG / DYN-200 / 示波器。</li>
       <li data-i18n="helpDlg.s5">点击「▶ 启动」开始实时实验；可在第二行切换 1×1 / 1×2 / 2×2 / 3×2 / 1+5 / 3×3 分屏，鼠标悬停曲线直接读数。</li>
-      <li data-i18n="helpDlg.s6">实验结束点「■ 安全停机」：转速 &gt;100 rpm 会自动预约，待转速降至 ≤100 rpm 自动停波并归档到 ./file_scopes/。</li>
+      <li data-i18n="helpDlg.s6">实验结束点「■ 安全停机」：转速 &gt;100 rpm 自动预约至 ≤100 rpm 停波；凡勾选了任意保存项，归档后自动弹出 CC 级录波总览窗口并在当轮带时间戳目录内自动保存 1 张高清白底 overview.png。</li>
     </ol>
   </div>
   <div class="help-sec">
-    <h3 data-i18n="helpDlg.safeTitle">3. 三重防呆保护 &amp; 模型扩展约定</h3>
+    <h3 data-i18n="helpDlg.colorTitle">3. 统一曲线配色规范 &amp; 录波总览（overview.png）</h3>
+    <p data-i18n="helpDlg.colorBody">• 双曲线对比（转速、id、iq）：蓝实线 = 实测跟随值（白底藏青蓝 #1D3557 / 黑底冰川蓝 #38BDF8），红虚线 = 给定参考值（白底朱砂红 #C83E37 / 黑底珊瑚红 #FF6B6B）。
+• 三相曲线（ABC 或示波器 3 路探头）：A 相蓝实线、B 相琥珀橙实线、C 相松石青实线。
+• 六相同框（ia..iw / duty_a..w）：第一套 ABC 全实线（蓝/橙/青），第二套 UVW 全虚线（红/绿/紫），合并或分两组均保持颜色与线型恒定。
+• 录波总览窗口支持一键切换「白底论文 / 深色监控」、水平框选局部毫秒级窗口按原采样率高清放大，以及点顶栏 📈 纯只读回看任意历史批次。</p>
+  </div>
+  <div class="help-sec">
+    <h3 data-i18n="helpDlg.safeTitle">4. 三重防呆保护 &amp; 正常/容错切线核对</h3>
     <p data-i18n="helpDlg.safeBody">• 防误触锁：运行中严禁切模型、严禁改目标转速/工况配方与 init.m；控制器增益默认上锁，解锁后仅白名单增益放行。
 • 100 rpm 硬安全门限：13 板 CPLD 为互补输出，高速直接停波易桥臂过流，软件固定 100 rpm 为安全停机门槛。
-• 扩展自己的算法模型：把在线可调参数做成 Constant 模块；想在上位机实时观测的信号，直接右键信号线勾选「Test point」即可（无需再挂假 Gain=1 或 Terminator 模块）。</p>
+• 正常/容错硬件核对：跑 normal_demo 需短线 1-3-5 接 N1、2-4-6 接 N2（两中性点隔离）且 OUT3 悬空（LED13-14 灭）；切 ft_demo 前须断强电等母线归 0 V，将 N1-N2 外部短接为单中性点并在低压上电后短接 OUT3-DGND &gt; 2 ms 锁存（LED13-14 亮）。
+• 扩展自己的算法模型：把在线可调参数做成 Constant 模块；想在上位机实时观测的信号，直接右键信号线勾选「Test point」即可。</p>
   </div>
   <div class="actions">
     <button class="x primary" data-i18n="helpDlg.close">我知道了</button>
@@ -362,7 +370,7 @@
     <img src="mark.svg" alt="" width="34" height="34">
     <div>
       <h2 data-i18n="updCheckDlg.title">检查软件更新</h2>
-      <small data-i18n="updCheckDlg.ver">当前版本：v0.6.18 · 2026-12-28 · GitHub Releases 在线更新</small>
+      <small data-i18n="updCheckDlg.ver">当前版本：v0.6.19 · 2026-12-28 · GitHub Releases 在线更新</small>
     </div>
   </div>
   <div class="about-upd-bar">
@@ -378,7 +386,7 @@
     <img src="mark.svg" alt="" width="36" height="36">
     <div>
       <h2 data-i18n="app.title">Speedgoat 上位机</h2>
-      <small data-i18n="author.sub">v0.6.18 · 无边框监控分屏式半实物台架上位机</small>
+      <small data-i18n="author.sub">v0.6.19 · 无边框监控分屏式半实物台架上位机</small>
     </div>
   </div>
   <dl>
@@ -408,13 +416,13 @@
   <button class="x" aria-label="关闭">×</button>
   <div class="device-head">
     <h2 id="dynTitle" data-i18n="dynDlg.title">DYN-200 扭矩传感器设置</h2>
-    <button id="refreshPorts" class="xs-btn"><svg class="ico-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a8.2 8.2 0 1 0-.8 6M20 4v6h-6"/></svg><span data-i18n="dynDlg.refresh">刷新串口</span></button>
+    <button id="refreshPorts" class="xs-btn" data-tip="重新扫描本机可用 USB 串口列表"><svg class="ico-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a8.2 8.2 0 1 0-.8 6M20 4v6h-6"/></svg><span data-i18n="dynDlg.refresh">刷新串口</span></button>
   </div>
   <div class="dlg-grid">
-    <label><span data-i18n="dynDlg.port">串口</span><select id="port"></select></label>
-    <label><span data-i18n="dynDlg.baud">波特率</span><select id="baud"></select></label>
-    <label><span data-i18n="dynDlg.mode">帧模式</span><select id="mode"></select></label>
-    <label><span data-i18n="dynDlg.td">扭矩小数位</span><select id="td"></select></label>
+    <label data-tip="选择 DYN-200 扭矩传感器连接的 USB 串口（选「关闭」即断开串口）"><span data-i18n="dynDlg.port">串口</span><select id="port"></select></label>
+    <label data-tip="需与 DYN-200 表头波特率一致，台架默认 19200 bps"><span data-i18n="dynDlg.baud">波特率</span><select id="baud"></select></label>
+    <label data-tip="需与 DYN-200 通讯模式一致，台架默认模式 3（8 字节 CRC 帧）"><span data-i18n="dynDlg.mode">帧模式</span><select id="mode"></select></label>
+    <label data-tip="需与 DYN-200 表头扭矩小数位数一致，台架默认 2 位小数"><span data-i18n="dynDlg.td">扭矩小数位</span><select id="td"></select></label>
   </div>
   <div class="dyn-live-bar" id="dynLiveBar">
     <span><i id="dynDlgLed" class="led"></i> <strong id="dynDlgState">未连接串口</strong></span>
@@ -428,11 +436,11 @@
   <h2 id="rtmTitle" data-i18n="rtmDlg.title">RTM2054 示波器设置</h2>
   <small id="trigHint"></small>
   <div class="dlg-grid scope-addr-row">
-    <label><span data-i18n="rtmDlg.addr">示波器地址 (IP:Port)</span><input id="scopeAddr" value="192.168.8.2:5025" spellcheck="false"></label>
-    <button id="btnTestRtmDlg" data-i18n="rtmDlg.test">测试连接</button>
+    <label data-tip="R&amp;S RTM2054 示波器网口 SCPI 地址（默认 192.168.8.2:5025，对应拓展器网口 192.168.8.1）"><span data-i18n="rtmDlg.addr">示波器地址 (IP:Port)</span><input id="scopeAddr" value="192.168.8.2:5025" spellcheck="false"></label>
+    <button id="btnTestRtmDlg" data-i18n="rtmDlg.test" data-tip="发送 *IDN? 检测示波器网口是否连通并校验型号 RTM2054">测试连接</button>
   </div>
   <div id="rtmStatus" role="status" hidden></div>
-  <div class="ch-grid">
+  <div class="ch-grid" data-tip="勾选 1～3 个接入电流探头的通道并匹配探头拨档（100 mV/A 或 10 mV/A）；未勾选的闲置通道自动作为 15 V 触发源">
     <div class="ch-cell"><label><input type="checkbox" id="en1"> CH1</label><select id="ch1"></select></div>
     <div class="ch-cell"><label><input type="checkbox" id="en2" checked> CH2</label><select id="ch2"></select></div>
     <div class="ch-cell"><label><input type="checkbox" id="en3" checked> CH3</label><select id="ch3"></select></div>
@@ -442,7 +450,7 @@
   <section class="rtm-zero-card">
     <div class="rtm-zero-head">
       <h3 data-i18n="rtmDlg.zero">电流探头实时调零（零漂矫正）</h3>
-      <button id="btnScopeZeroLive" class="btn-start" data-i18n="rtmDlg.start">开始实时调零</button>
+      <button id="btnScopeZeroLive" class="btn-start" data-i18n="rtmDlg.start" data-tip="确保探头无电流后点击开启：每 350 ms 刷新各通道毫安均值，旋动探头调零旋钮将零漂调进 ≤50 mA 绿色区间">开始实时调零</button>
     </div>
     <div class="rtm-zero-chips" id="rtmZeroReadouts"></div>
     <p class="note-sm" data-i18n="rtmDlg.guide">确保探头无电流，调节探头调零旋钮使读数接近 0 mA。绝对值 ≤50 mA 为绿色，超过 50 mA 为橙色，超过 200 mA 为红色。</p>
@@ -493,14 +501,14 @@
       <div id="ovBadges" class="ov-badges"></div>
     </div>
     <div class="ov-ctrls">
-      <div class="seg-pill seg-sm" id="ovBgSwitch" data-tip="切换总览图画布配色：白底论文风（小论文定版藏青蓝/朱砂红）或深色监控风">
-        <button id="btnOvWhite" class="active" data-i18n="ov.white">白底论文</button>
-        <button id="btnOvDark" data-i18n="ov.dark">深色监控</button>
+      <div class="seg-pill seg-sm" id="ovBgSwitch" data-tip="切换总览图画布配色：白底论文风（藏青蓝实线实测 / 朱砂红虚线给定）或深色监控风（冰川蓝实线 / 珊瑚红虚线）">
+        <button id="btnOvWhite" class="active" data-i18n="ov.white" data-tip="白底论文配色：直接对齐四篇小论文定版色板">白底论文</button>
+        <button id="btnOvDark" data-i18n="ov.dark" data-tip="深色监控配色：暗色护眼背景 + 高明度互补色">深色监控</button>
       </div>
-      <button id="btnOvReset" class="pill-btn pill-sm" data-i18n="ov.reset">复位全程</button>
-      <button id="btnOvExportPng" class="pill-btn pill-sm btn-accent" data-i18n="ov.exportPng">🖼 另存高清 PNG…</button>
-      <button id="btnOvBrowse" class="pill-btn pill-sm" data-i18n="ov.browse">📁 切换批次…</button>
-      <button id="btnOvOpenDir" class="pill-btn pill-sm" data-i18n="ov.openDir">📂 打开目录</button>
+      <button id="btnOvReset" class="pill-btn pill-sm" data-i18n="ov.reset" data-tip="解除局部框选放大，恢复展示本轮实验全程波形（也可双击任意子图复位）">复位全程</button>
+      <button id="btnOvExportPng" class="pill-btn pill-sm btn-accent" data-i18n="ov.exportPng" data-tip="将当前配色（白底或深色）与当前缩放窗口另存为 2200 px 宽高清 PNG 图片">🖼 另存高清 PNG…</button>
+      <button id="btnOvBrowse" class="pill-btn pill-sm" data-i18n="ov.browse" data-tip="以只读方式打开任意其他历史实验文件夹查看录波总览（绝不修改原目录）">📁 切换批次…</button>
+      <button id="btnOvOpenDir" class="pill-btn pill-sm" data-i18n="ov.openDir" data-tip="在资源管理器中打开当前实验批次所在文件夹">📂 打开目录</button>
       <button class="ov-close-btn x" aria-label="关闭">×</button>
     </div>
   </div>
@@ -508,7 +516,7 @@
   <div id="ovGrid" class="ov-grid ov-paper-white"></div>
 </dialog>
 
-<!-- 悬浮即时注释气泡 -->
-<div id="sgTip" class="sg-tip" hidden></div>
+<!-- 悬浮即时注释气泡（popover="manual" 保证浮于所有模态 dialog 顶层不被遮挡） -->
+<div id="sgTip" class="sg-tip" popover="manual" hidden></div>
 </body>
 </html>

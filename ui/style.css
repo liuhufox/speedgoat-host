@@ -587,13 +587,14 @@ progress{width:100%;height:8px}
 .help-list{margin:0;padding-left:18px;font-size:12px;line-height:1.65;color:var(--text)}
 .help-list li{margin-bottom:3px}
 
-/* 即时悬浮注释气泡 */
+/* 即时悬浮注释气泡（支持 Top-Layer popover 浮于模态框最上方） */
 .sg-tip{
   position:fixed;z-index:9999;pointer-events:none;max-width:340px;
   padding:6px 10px;border-radius:7px;font-size:11.5px;line-height:1.5;
   background:var(--surface);color:var(--text);border:1px solid var(--edge-hi);
   box-shadow:var(--shadow-lg);white-space:pre-line;word-break:break-word;
 }
+.sg-tip[popover]{margin:0;inset:auto}
 
 /* ========== CC 级实验录波总览弹窗 ========== */
 dialog.overview-dialog{
