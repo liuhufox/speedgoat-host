@@ -54,6 +54,11 @@ if exist(irqMat, 'file') == 2
     assert(~isempty(F), 'No valid IRQ frames after filtering');
 
     ov.kind = double(1);
+    if all(abs(F(:, 17:19)) < 1e-9, 'all') && all(abs(F(:, 23:25)) < 1e-9, 'all')
+        ov.num_phases = double(3);
+    else
+        ov.num_phases = double(6);
+    end
     ov.t_s = double(F(:, 1) - epoch);
     ov.n_meas = single(F(:, 3));
     ov.id_meas = single(F(:, 4));

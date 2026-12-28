@@ -474,8 +474,15 @@ function sortedCustomSignals() {
   return out;
 }
 
+function isThreePhaseModel(m = model) {
+  const initHit = (m?.init || []).find(([k]) => k === "NUM_PHASES");
+  if (initHit && Number(String(initHit[1]).trim()) === 3) return true;
+  return /(^|_)(three_phase|3phase|3ph)(_|$)/i.test(m?.name || "");
+}
+
 function resolvePresetTraces(pane) {
   const pal = activePalette(theme);
+  const is3ph = isThreePhaseModel();
   const mk = (sigKey, label, color, dash = null) => sigKey ? { signal: sigKey, label, color, dash } : null;
   switch (pane.preset) {
     case "speed": {
@@ -506,6 +513,7 @@ function resolvePresetTraces(pane) {
         mk(findBioSignal(["ib"]), "ib", pal.b),
         mk(findBioSignal(["ic"]), "ic", pal.c)
       ].filter(Boolean);
+      if (is3ph) return { groups: [{ title: "", traces: abc }] };
       const uvw = [
         mk(findBioSignal(["iu"]), "iu", pal.u, [5, 3]),
         mk(findBioSignal(["iv"]), "iv", pal.v, [5, 3]),
@@ -522,6 +530,7 @@ function resolvePresetTraces(pane) {
         mk(findBioSignal(["duty_b"]), "duty_b", pal.b),
         mk(findBioSignal(["duty_c"]), "duty_c", pal.c)
       ].filter(Boolean);
+      if (is3ph) return { groups: [{ title: "", traces: abc }] };
       const uvw = [
         mk(findBioSignal(["duty_u"]), "duty_u", pal.u, [5, 3]),
         mk(findBioSignal(["duty_v"]), "duty_v", pal.v, [5, 3]),
@@ -557,10 +566,13 @@ function resolvePresetTraces(pane) {
 }
 
 function defaultPanesForModel() {
+  const is3ph = isThreePhaseModel();
   const ix = findBioSignal(["ix"]);
   const iy = findBioSignal(["iy"]);
   const ud = findBioSignal(["ud_abc_cmd"]);
   const uq = findBioSignal(["uq_abc_cmd"]);
+  const iqFf = findBioSignal(["iq_ff_a"]);
+  const iqPi = findBioSignal(["iq_pi_a"]);
   return [
     { id: "p1", preset: "speed" },
     { id: "p2", preset: "iq" },
@@ -569,8 +581,8 @@ function defaultPanesForModel() {
     { id: "p5", preset: "duty", split: false },
     { id: "p6", preset: "gauge_rpm", min: 0, max: 1200, safeMax: 100 },
     { id: "p7", preset: "torque" },
-    { id: "p8", preset: "custom", customSignals: [ix, iy].filter(Boolean) },
-    { id: "p9", preset: "custom", customSignals: [ud, uq].filter(Boolean) }
+    { id: "p8", preset: "custom", customSignals: is3ph ? [ud, uq].filter(Boolean) : [ix, iy].filter(Boolean) },
+    { id: "p9", preset: "custom", customSignals: is3ph ? [iqFf, iqPi].filter(Boolean) : [ud, uq].filter(Boolean) }
   ];
 }
 
@@ -695,9 +707,13 @@ function renderDashboard(preserveUi = false) {
     make("span", head, `#${slotIdx + 1}`, "pane-idx");
 
     const sel = make("select", head, null, "pane-preset");
-    sel.dataset.tip = "画面观测选择题：可切换转速、q/d 轴电流、六相电流、PWM 占空比、扭矩、转速表盘或自定义信号；拖拽标题栏可互换画面位置";
+    sel.dataset.tip = "画面观测选择题：可切换转速、q/d 轴电流、相电流、PWM 占空比、扭矩、转速表盘或自定义信号；拖拽标题栏可互换画面位置";
+    const is3ph = isThreePhaseModel();
     const presetOrder = ["speed", "iq", "id", "phase", "duty", "torque", "gauge_rpm", "stat", "custom"];
-    for (const k of presetOrder) sel.add(new Option(t("preset." + k), k));
+    for (const k of presetOrder) {
+      const label = (k === "phase" && is3ph) ? t("preset.phase3") : t("preset." + k);
+      sel.add(new Option(label, k));
+    }
     sel.value = pane.preset;
     sel.onchange = () => {
       pane.preset = sel.value;
@@ -710,8 +726,8 @@ function renderDashboard(preserveUi = false) {
       renderDashboard(true);
     };
 
-    // 相电流 / 占空比专属：合并 vs ABC/UVW 分两组切换
-    if (pane.preset === "phase" || pane.preset === "duty") {
+    // 相电流 / 占空比专属：六相模型支持合并 vs ABC/UVW 分两组切换（单三相自动隐藏）
+    if (!is3ph && (pane.preset === "phase" || pane.preset === "duty")) {
       const tog = make("div", head, null, "pane-split-tog");
       tog.dataset.tip = "合并：六相曲线同框对比（第一套 ABC 实线 + 第二套 UVW 虚线）\n分两组：ABC 与 UVW 上下分框独立显示";
       const bMerge = make("button", tog, t("phase.merge"), !pane.split ? "active" : "");
@@ -1061,14 +1077,20 @@ const LOAD_PRESETS_KEY = "sgLoadPresets_v1";
 const DEFAULT_LOAD_PRESETS = [
   { id: "noload", name: "空载", vals: [0, 0, 0] },
   { id: "norm_2nm", name: "正常双三相", vals: [0, 75, 103] },
-  { id: "ft_2nm", name: "容错五相", vals: [0, 74, 101] }
+  { id: "ft_2nm", name: "容错五相", vals: [0, 74, 101] },
+  { id: "3ph_1nm", name: "单三相半载", vals: [0, 38, 52] }
 ];
 
 function loadSavedLoadPresets() {
   const raw = safeJsonParse(localStorage.getItem(LOAD_PRESETS_KEY), null);
   if (Array.isArray(raw) && raw.length) {
     const clean = raw.filter(p => p && typeof p.id === "string" && typeof p.name === "string" && Array.isArray(p.vals) && p.vals.length === 3 && p.vals.every(Number.isFinite));
-    if (clean.length) return clean;
+    if (clean.length) {
+      if (!clean.some(p => p.id === "3ph_1nm")) {
+        clean.push({ id: "3ph_1nm", name: "单三相半载", vals: [0, 38, 52] });
+      }
+      return clean;
+    }
   }
   return DEFAULT_LOAD_PRESETS.map(p => ({ id: p.id, name: p.name, vals: p.vals.slice() }));
 }

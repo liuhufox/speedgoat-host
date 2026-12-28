@@ -155,7 +155,9 @@ pub fn scan(root: Option<&Path>) -> Vec<ModelItem> {
                     if candidate.is_dir() && !roots.contains(&candidate) {
                         roots.push(candidate);
                     }
-                    if (ep.join("normal_demo").is_dir() || ep.join("ft_demo").is_dir())
+                    if (ep.join("normal_demo").is_dir()
+                        || ep.join("ft_demo").is_dir()
+                        || ep.join("three_phase_demo").is_dir())
                         && !roots.contains(&ep)
                     {
                         roots.push(ep);
@@ -176,8 +178,10 @@ pub fn scan(root: Option<&Path>) -> Vec<ModelItem> {
                 0
             } else if name.eq_ignore_ascii_case("ft_demo") {
                 1
-            } else if name.eq_ignore_ascii_case("test_demo") {
+            } else if name.eq_ignore_ascii_case("three_phase_demo") {
                 2
+            } else if name.eq_ignore_ascii_case("test_demo") {
+                3
             } else if name.contains("host_demo") {
                 3
             } else {

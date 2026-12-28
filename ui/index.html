@@ -337,7 +337,7 @@
     <h3 data-i18n="helpDlg.flowTitle">2. 6 步标准实验流程</h3>
     <ol class="help-list">
       <li data-i18n="helpDlg.s1">给强电/弱电与 Speedgoat 目标机上电，在左上角「设备连接」按需分别连接 Speedgoat 目标机、DYN-200 扭矩传感器和 RTM2054 示波器（示波器点 ⚙ 可先做电流探头 350 ms 实时调零）。</li>
-      <li data-i18n="helpDlg.s2">点击「选择模型」或直接把 normal_demo.slx / ft_demo.slx 拖进窗口，软件自动解析子系统、参数与 TestPoint 信号。</li>
+      <li data-i18n="helpDlg.s2">点击「选择模型」或直接把 three_phase_demo.slx / normal_demo.slx / ft_demo.slx 拖进窗口，软件自动解析子系统、参数与 TestPoint 信号（单三相模型自动隐藏 UVW 与 x-y 冗余通道）。</li>
       <li data-i18n="helpDlg.s3">首次或修改 init.m / 模型后点「编译并加载」；若已有最新 .mldatx，可在下拉菜单选「快速加载（3 秒）」。</li>
       <li data-i18n="helpDlg.s4">在左下角「实验工况」设好三档转速、次数与加载方案并点「应用」；顶栏「保存数据」默认全不勾选（秒停不落盘），正式录波时按需勾选 SG / DYN-200 / 示波器。</li>
       <li data-i18n="helpDlg.s5">点击「▶ 启动」开始实时实验；可在第二行切换 1×1 / 1×2 / 2×2 / 3×2 / 1+5 / 3×3 分屏，鼠标悬停曲线直接读数。</li>
@@ -370,7 +370,7 @@
     <img src="mark.svg" alt="" width="34" height="34">
     <div>
       <h2 data-i18n="updCheckDlg.title">检查软件更新</h2>
-      <small data-i18n="updCheckDlg.ver">当前版本：v0.6.19 · 2026-12-28 · GitHub Releases 在线更新</small>
+      <small data-i18n="updCheckDlg.ver">当前版本：v0.6.20 · 2026-12-28 · GitHub Releases 在线更新</small>
     </div>
   </div>
   <div class="about-upd-bar">
@@ -386,7 +386,7 @@
     <img src="mark.svg" alt="" width="36" height="36">
     <div>
       <h2 data-i18n="app.title">Speedgoat 上位机</h2>
-      <small data-i18n="author.sub">v0.6.19 · 无边框监控分屏式半实物台架上位机</small>
+      <small data-i18n="author.sub">v0.6.20 · 无边框监控分屏式半实物台架上位机</small>
     </div>
   </div>
   <dl>

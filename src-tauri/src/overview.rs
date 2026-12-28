@@ -497,10 +497,24 @@ where
                 .and_then(|v| v.data.first().copied())
                 .unwrap_or(1.0)
                 .round() as i32;
+            let num_phases = vars
+                .get("num_phases")
+                .and_then(|v| v.data.first().copied())
+                .unwrap_or(6.0)
+                .round() as i32;
+            let is_3ph = num_phases == 3;
             let raw_pts = t.len();
             sources.push(json!({
                 "id": "SG",
-                "label": if kind == 1 { format!("SG 10 kHz · {raw_pts} 点") } else { format!("SG Scope · {raw_pts} 点") },
+                "label": if kind == 1 {
+                    if is_3ph {
+                        format!("SG 10 kHz (三相) · {raw_pts} 点")
+                    } else {
+                        format!("SG 10 kHz · {raw_pts} 点")
+                    }
+                } else {
+                    format!("SG Scope · {raw_pts} 点")
+                },
                 "points": raw_pts
             }));
 
@@ -582,46 +596,57 @@ where
                     }));
                 }
 
-                // (4) x-y harmonic currents
-                let xy_traces: Vec<Value> = [("ix", "ix", "meas", false), ("iy", "iy", "ref", true)]
-                    .into_iter()
-                    .filter_map(|(k, lbl, role, dash)| {
-                        trace_from_var(t, &vars, k, lbl, role, "", dash, t_min, t_max, max_buckets)
-                    })
-                    .collect();
-                if !xy_traces.is_empty() {
-                    panels.push(json!({
-                        "id": "sg_xy",
-                        "title_zh": "x-y 谐波子空间电流",
-                        "title_en": "x-y Harmonic Currents",
-                        "unit": "A",
-                        "source": "SG",
-                        "raw_points": raw_pts,
-                        "traces": xy_traces
-                    }));
+                // (4) x-y harmonic currents (6-phase only)
+                if !is_3ph {
+                    let xy_traces: Vec<Value> = [("ix", "ix", "meas", false), ("iy", "iy", "ref", true)]
+                        .into_iter()
+                        .filter_map(|(k, lbl, role, dash)| {
+                            trace_from_var(t, &vars, k, lbl, role, "", dash, t_min, t_max, max_buckets)
+                        })
+                        .collect();
+                    if !xy_traces.is_empty() {
+                        panels.push(json!({
+                            "id": "sg_xy",
+                            "title_zh": "x-y 谐波子空间电流",
+                            "title_en": "x-y Harmonic Currents",
+                            "unit": "A",
+                            "source": "SG",
+                            "raw_points": raw_pts,
+                            "traces": xy_traces
+                        }));
+                    }
                 }
 
-                // (5) Six-phase stator currents (ABC solid + UVW dashed)
-                let ph_traces: Vec<Value> = [
-                    ("ia", "ia", "a", false),
-                    ("ib", "ib", "b", false),
-                    ("ic", "ic", "c", false),
-                    ("iu", "iu", "u", true),
-                    ("iv", "iv", "v", true),
-                    ("iw", "iw", "w", true),
-                ]
-                .into_iter()
-                .filter_map(|(k, lbl, ph, dash)| {
-                    trace_from_var(
-                        t, &vars, k, lbl, "phase6", ph, dash, t_min, t_max, max_buckets,
-                    )
-                })
-                .collect();
+                // (5) Stator phase currents (3-phase ABC solid or 6-phase ABC solid + UVW dashed)
+                let ph_specs: &[(&str, &str, &str, &str, bool)] = if is_3ph {
+                    &[
+                        ("ia", "ia", "phase3", "a", false),
+                        ("ib", "ib", "phase3", "b", false),
+                        ("ic", "ic", "phase3", "c", false),
+                    ]
+                } else {
+                    &[
+                        ("ia", "ia", "phase6", "a", false),
+                        ("ib", "ib", "phase6", "b", false),
+                        ("ic", "ic", "phase6", "c", false),
+                        ("iu", "iu", "phase6", "u", true),
+                        ("iv", "iv", "phase6", "v", true),
+                        ("iw", "iw", "phase6", "w", true),
+                    ]
+                };
+                let ph_traces: Vec<Value> = ph_specs
+                    .iter()
+                    .filter_map(|&(k, lbl, role, ph, dash)| {
+                        trace_from_var(
+                            t, &vars, k, lbl, role, ph, dash, t_min, t_max, max_buckets,
+                        )
+                    })
+                    .collect();
                 if !ph_traces.is_empty() {
                     panels.push(json!({
                         "id": "sg_phase",
-                        "title_zh": "六相定子相电流 (ABC 实线 · UVW 虚线)",
-                        "title_en": "Six-Phase Stator Currents (ABC Solid · UVW Dashed)",
+                        "title_zh": if is_3ph { "三相定子相电流 (ABC 实线)" } else { "六相定子相电流 (ABC 实线 · UVW 虚线)" },
+                        "title_en": if is_3ph { "Three-Phase Stator Currents (ABC Solid)" } else { "Six-Phase Stator Currents (ABC Solid · UVW Dashed)" },
                         "unit": "A",
                         "source": "SG",
                         "raw_points": raw_pts,
@@ -629,27 +654,36 @@ where
                     }));
                 }
 
-                // (6) Six-leg PWM duty ratios (ABC solid + UVW dashed)
-                let duty_traces: Vec<Value> = [
-                    ("duty_a", "duty_a", "a", false),
-                    ("duty_b", "duty_b", "b", false),
-                    ("duty_c", "duty_c", "c", false),
-                    ("duty_u", "duty_u", "u", true),
-                    ("duty_v", "duty_v", "v", true),
-                    ("duty_w", "duty_w", "w", true),
-                ]
-                .into_iter()
-                .filter_map(|(k, lbl, ph, dash)| {
-                    trace_from_var(
-                        t, &vars, k, lbl, "phase6", ph, dash, t_min, t_max, max_buckets,
-                    )
-                })
-                .collect();
+                // (6) PWM duty ratios (3-leg or 6-leg)
+                let duty_specs: &[(&str, &str, &str, &str, bool)] = if is_3ph {
+                    &[
+                        ("duty_a", "duty_a", "phase3", "a", false),
+                        ("duty_b", "duty_b", "phase3", "b", false),
+                        ("duty_c", "duty_c", "phase3", "c", false),
+                    ]
+                } else {
+                    &[
+                        ("duty_a", "duty_a", "phase6", "a", false),
+                        ("duty_b", "duty_b", "phase6", "b", false),
+                        ("duty_c", "duty_c", "phase6", "c", false),
+                        ("duty_u", "duty_u", "phase6", "u", true),
+                        ("duty_v", "duty_v", "phase6", "v", true),
+                        ("duty_w", "duty_w", "phase6", "w", true),
+                    ]
+                };
+                let duty_traces: Vec<Value> = duty_specs
+                    .iter()
+                    .filter_map(|&(k, lbl, role, ph, dash)| {
+                        trace_from_var(
+                            t, &vars, k, lbl, role, ph, dash, t_min, t_max, max_buckets,
+                        )
+                    })
+                    .collect();
                 if !duty_traces.is_empty() {
                     panels.push(json!({
                         "id": "sg_duty",
-                        "title_zh": "六桥臂 PWM 占空比 (ABC 实线 · UVW 虚线)",
-                        "title_en": "Six-Leg PWM Duty Ratios (ABC Solid · UVW Dashed)",
+                        "title_zh": if is_3ph { "三桥臂 PWM 占空比 (ABC 实线)" } else { "六桥臂 PWM 占空比 (ABC 实线 · UVW 虚线)" },
+                        "title_en": if is_3ph { "Three-Leg PWM Duty Ratios (ABC Solid)" } else { "Six-Leg PWM Duty Ratios (ABC Solid · UVW Dashed)" },
                         "unit": "",
                         "source": "SG",
                         "raw_points": raw_pts,
@@ -863,5 +897,27 @@ mod tests {
         let ov_oob = load_overview(&dir, Some(20.0), Some(21.0), 1000, |_, _| Err("no".into())).unwrap();
         let rtm_oob = ov_oob["panels"].as_array().unwrap().iter().find(|p| p["id"] == "rtm_scope").unwrap();
         assert!(rtm_oob["traces"][0]["t"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn load_overview_three_phase_omits_xy_and_uvw() {
+        let dir = crate::test_dir("overview_3ph");
+        let aux = dir.join("附属文件");
+        fs::create_dir_all(&aux).unwrap();
+        let mut m = mat_v5::Mat::create(&aux.join("overview_sg.mat")).unwrap();
+        m.doubles("kind", &[1.0]).unwrap();
+        m.doubles("num_phases", &[3.0]).unwrap();
+        m.doubles("t_s", &[0.0, 0.001, 0.002]).unwrap();
+        for nm in ["n_meas", "id_meas", "id_ref", "iq_meas", "iq_ref", "ix", "iy", "ia", "ib", "ic", "iu", "iv", "iw", "duty_a", "duty_b", "duty_c", "duty_u", "duty_v", "duty_w"] {
+            m.doubles(nm, &[0.0, 1.0, 0.0]).unwrap();
+        }
+        m.finish().unwrap();
+
+        let ov = load_overview(&dir, None, None, 1000, |_, _| Err("no".into())).unwrap();
+        let panels = ov["panels"].as_array().unwrap();
+        let ids: Vec<&str> = panels.iter().map(|p| p["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, vec!["sg_speed", "sg_iq", "sg_id", "sg_phase", "sg_duty"]);
+        assert_eq!(panels[3]["traces"].as_array().unwrap().len(), 3);
+        assert_eq!(panels[4]["traces"].as_array().unwrap().len(), 3);
     }
 }
