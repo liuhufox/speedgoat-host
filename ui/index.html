@@ -52,7 +52,7 @@
       <span class="save-lbl" data-i18n="save.label">保存数据</span>
       <label class="chk-pill" data-tip="勾选后停机时从目标机保存 10 kHz File Scope 录波 (.mat) 并自动出图"><input type="checkbox" id="chkSaveSg"><span data-i18n="save.sg">SG</span></label>
       <label class="chk-pill" data-tip="勾选后停机时同步保存 DYN-200 扭矩传感器全过程 .csv 并自动出图"><input type="checkbox" id="chkSaveDyn"><span data-i18n="save.dyn">DYN-200</span></label>
-      <label class="chk-pill" data-tip="勾选后启动时触发 RTM2054 示波器录波，停机保存高频波形 data.mat 并自动出图"><input type="checkbox" id="chkSaveScope"><span data-i18n="save.scope">示波器</span></label>
+      <label class="chk-pill" data-tip="可选（非必要无需接示波器）：勾选后启动时自动触发网口连接的 RTM2054 示波器采集电流探头高频波形，停机保存 data.mat 并合成总览图"><input type="checkbox" id="chkSaveScope"><span data-i18n="save.scope">示波器</span></label>
       <div class="split-wrap save-dir-wrap">
         <button id="btnOverview" class="save-dir-btn" data-tip="打开最近一次或任意历史实验目录的 CC 录波总览图（只读浏览，支持缩放与导出高清 PNG）">📈</button>
         <button id="btnSaveDir" class="save-dir-btn" data-tip="直接打开当前数据保存目录">📁</button>
@@ -120,12 +120,12 @@
         <span data-i18n="dock.platforms">设备连接</span>
       </div>
       <div class="plat-list">
-        <div class="plat-row" data-tip="连接或断开 Speedgoat TargetPC1 (192.168.7.1)，与 DYN-200、示波器及「保存数据」相互独立">
+        <div class="plat-row" data-tip="Speedgoat 目标机 (192.168.7.1 · 必接)：用网线将目标机前面板 ETH1 直连电脑自带网口（电脑 IPv4 设 192.168.7.11 / 255.255.255.0），与 DYN-200、示波器独立连接">
           <i id="ledTarget" class="led"></i>
           <span class="plat-name" data-i18n="plat.target">Speedgoat 目标机</span>
           <button id="connect" class="xs-btn plat-conn-btn"><span id="connectLabel">连接</span></button>
         </div>
-        <div class="plat-row" data-tip="DYN-200 扭矩传感器：选好 COM 口点「连接」即实时读数；点击名称可设置波特率与小数位">
+        <div class="plat-row" data-tip="DYN-200 扭矩传感器（常规必接）：将传感器 USB 转 485 线插到电脑 USB 口（CP2102 驱动锁定 6.7.0.0），选好 COM 口点「连接」即实时读数；点击名称可设波特率与小数位">
           <i id="ledDyn" class="led"></i>
           <span class="plat-name plat-link" id="lblDyn" data-i18n="plat.dyn">DYN-200 扭矩传感器</span>
           <span class="inline-port-wrap">
@@ -134,7 +134,7 @@
           </span>
           <button id="btnConnDyn" class="xs-btn plat-conn-btn" data-i18n="btn.connect">连接</button>
         </div>
-        <div class="plat-row" data-tip="RTM2054 示波器 (192.168.8.2:5025)：点击「连接」测试网口连通；点 ⚙ 或名称配置 IP、通道与探头档位">
+        <div class="plat-row" data-tip="RTM2054 示波器 (192.168.8.2:5025 · 非必要无需连接)：需采集高频相电流时，把示波器电流探头夹在待测相线上，用网线将示波器 LAN 口连至电脑第二网口/USB 拓展器网口（电脑设 192.168.8.1）；点 ⚙ 配探头通道与实时调零">
           <i id="ledRtm" class="led"></i>
           <span class="plat-name plat-link" id="lblRtm" data-i18n="plat.rtm">RTM2054 示波器</span>
           <button id="btnCfgRtm" class="xs-icon-btn" data-tip="配置示波器 IP 地址、通道与探头档位">⚙</button>
@@ -336,7 +336,7 @@
   <div class="help-sec">
     <h3 data-i18n="helpDlg.flowTitle">2. 6 步标准实验流程</h3>
     <ol class="help-list">
-      <li data-i18n="helpDlg.s1">给强电/弱电与 Speedgoat 目标机上电，在左上角「设备连接」按需分别连接 Speedgoat 目标机、DYN-200 扭矩传感器和 RTM2054 示波器（示波器点 ⚙ 可先做电流探头 350 ms 实时调零）。</li>
+      <li data-i18n="helpDlg.s1">物理接线与上电：① 网线 1 将 Speedgoat 目标机 ETH1 直连电脑自带网口（设 192.168.7.11）；② DYN-200 扭矩传感器的 USB 转 485 线插到电脑 USB 口（CP2102 6.7.0.0 驱动）；③ RTM2054 示波器非必要无需连接——仅需外部高频电流录波时，将 1～3 只示波器电流探头（A622）夹在相线上，并用网线 2 将示波器 LAN 口连至电脑 USB 拓展器第二网口（设 192.168.8.1）。低压上电后在左上角按需独立点「连接」（示波器点 ⚙ 先做无电流探头实时调零）。</li>
       <li data-i18n="helpDlg.s2">点击「选择模型」或直接把 three_phase_demo.slx / normal_demo.slx / ft_demo.slx 拖进窗口，软件自动解析子系统、参数与 TestPoint 信号（单三相模型自动隐藏 UVW 与 x-y 冗余通道）。</li>
       <li data-i18n="helpDlg.s3">首次或修改 init.m / 模型后点「编译并加载」；若已有最新 .mldatx，可在下拉菜单选「快速加载（3 秒）」。</li>
       <li data-i18n="helpDlg.s4">在左下角「实验工况」设好三档转速、次数与菱士达 E1000 变频器加载方案（空载 / 单三相 / 双三相 / 五相容错；变频器百分比与转矩并非线性关系，需对照 DYN-200 扭矩读数调节）并点「应用」；顶栏「保存数据」默认全不勾选（秒停不落盘），正式录波时按需勾选 SG / DYN-200 / 示波器。</li>
@@ -370,7 +370,7 @@
     <img src="mark.svg" alt="" width="34" height="34">
     <div>
       <h2 data-i18n="updCheckDlg.title">检查软件更新</h2>
-      <small data-i18n="updCheckDlg.ver">当前版本：v0.6.21 · 2026-12-28 · GitHub Releases 在线更新</small>
+      <small data-i18n="updCheckDlg.ver">当前版本：v0.6.22 · 2026-12-28 · GitHub Releases 在线更新</small>
     </div>
   </div>
   <div class="about-upd-bar">
@@ -386,7 +386,7 @@
     <img src="mark.svg" alt="" width="36" height="36">
     <div>
       <h2 data-i18n="app.title">Speedgoat 上位机</h2>
-      <small data-i18n="author.sub">v0.6.21 · 无边框监控分屏式半实物台架上位机</small>
+      <small data-i18n="author.sub">v0.6.22 · 无边框监控分屏式半实物台架上位机</small>
     </div>
   </div>
   <dl>
@@ -446,14 +446,14 @@
     <div class="ch-cell"><label><input type="checkbox" id="en3" checked> CH3</label><select id="ch3"></select></div>
     <div class="ch-cell"><label><input type="checkbox" id="en4" checked> CH4</label><select id="ch4"></select></div>
   </div>
-  <p class="note-sm" data-i18n="rtmDlg.note">启用 1–3 个通道，使用 DCL 1 MΩ、20 MHz、2.5 A/div。自动预留一个闲置通道作 15 V 触发源。</p>
+  <p class="note-sm" data-i18n="rtmDlg.note">按需选接（日常实验非必要无需接示波器）：用网线将示波器背面 LAN 口连至电脑第二网口/USB 拓展器网口（电脑 IPv4 设 192.168.8.1/24）；将 1～3 只示波器电流探头（泰克 A622，默认 100 mV/A 对应增益 100）夹在待测相线上并勾选对应通道，未勾选的闲置通道自动作为 15 V 触发源。</p>
   <section class="rtm-zero-card">
     <div class="rtm-zero-head">
       <h3 data-i18n="rtmDlg.zero">电流探头实时调零（零漂矫正）</h3>
       <button id="btnScopeZeroLive" class="btn-start" data-i18n="rtmDlg.start" data-tip="确保探头无电流后点击开启：每 350 ms 刷新各通道毫安均值，旋动探头调零旋钮将零漂调进 ≤50 mA 绿色区间">开始实时调零</button>
     </div>
     <div class="rtm-zero-chips" id="rtmZeroReadouts"></div>
-    <p class="note-sm" data-i18n="rtmDlg.guide">确保探头无电流，调节探头调零旋钮使读数接近 0 mA。绝对值 ≤50 mA 为绿色，超过 50 mA 为橙色，超过 200 mA 为红色。</p>
+    <p class="note-sm" data-i18n="rtmDlg.guide">上强电通电流前，确保电流探头处于零电流状态，点击「开始实时调零」并旋动探头上的调零旋钮使读数接近 0 mA（≤50 mA 绿色，>50 mA 橙色，>200 mA 红色）。</p>
     <p class="note-sm" id="rtmZeroHint"></p>
   </section>
   <div class="actions"><button data-cancel data-i18n="actDlg.cancel">取消</button><button id="applyRtm" class="primary" data-i18n="rtmDlg.apply">应用配置</button></div>
