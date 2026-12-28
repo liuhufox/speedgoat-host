@@ -170,7 +170,7 @@
       <div id="rcpSlotsWrap" hidden>
       <div class="rcp-body">
         <div class="rcp-preset-bar">
-          <select id="rcpLoadPreset" class="rcp-preset-sel" data-tip="一键切换加载百分比方案（可修改下方数值后覆盖保存、新增方案或删除方案）"></select>
+          <select id="rcpLoadPreset" class="rcp-preset-sel" data-tip="一键切换菱士达 E1000 变频器加载方案（空载 / 单三相 / 双三相 / 五相容错；变频器并非线性关系，请根据 DYN-200 实测读数调节后点 💾 保存）"></select>
           <button id="btnLoadPresetSave" class="xs-icon-btn" data-tip="将下方三档加载 % 更新保存到当前选中的方案">💾</button>
           <button id="btnLoadPresetAdd" class="xs-icon-btn" data-tip="将下方三档加载 % 另存为一套新的加载方案">+</button>
           <button id="btnLoadPresetDel" class="xs-icon-btn" data-tip="删除当前选中的加载方案">×</button>
@@ -185,19 +185,19 @@
           <span class="rcp-idx">1</span>
           <input id="rcpSpd0" class="rcp-inp" type="number" min="0" max="1000" step="50" data-tip="第 1 档目标转速 (rpm)，范围 1～1000">
           <input id="rcpRep0" class="rcp-inp" type="number" min="0" max="20" step="1" data-tip="第 1 档运行次数（0 表示跳过该档）">
-          <input id="rcpLoadPct0" class="rcp-inp rcp-pct" type="number" min="0" max="200" step="1" data-tip="第 1 档加载转矩百分比 (0～200%，默认 0 为空载)">
+          <input id="rcpLoadPct0" class="rcp-inp rcp-pct" type="number" min="0" max="200" step="1" data-tip="第 1 档菱士达 E1000 变频器加载百分比 (0～200%，默认 0 为空载；非线性关系，请根据 DYN-200 读数调节)">
         </div>
         <div class="rcp-grid rcp-row" id="rcpRow1">
           <span class="rcp-idx">2</span>
           <input id="rcpSpd1" class="rcp-inp" type="number" min="0" max="1000" step="50" data-tip="第 2 档目标转速 (rpm)，范围 1～1000">
           <input id="rcpRep1" class="rcp-inp" type="number" min="0" max="20" step="1" data-tip="第 2 档运行次数（0 表示跳过该档）">
-          <input id="rcpLoadPct1" class="rcp-inp rcp-pct" type="number" min="0" max="200" step="1" data-tip="第 2 档加载转矩百分比 (0～200%，0 为空载，标定 2 N·m 正常 75 / 容错 74)">
+          <input id="rcpLoadPct1" class="rcp-inp rcp-pct" type="number" min="0" max="200" step="1" data-tip="第 2 档菱士达 E1000 变频器加载百分比 (0～200%，0 为空载；双三相标定 75 / 五相容错 74，单三相请根据 DYN-200 读数调节)">
         </div>
         <div class="rcp-grid rcp-row" id="rcpRow2">
           <span class="rcp-idx">3</span>
           <input id="rcpSpd2" class="rcp-inp" type="number" min="0" max="1000" step="50" data-tip="第 3 档目标转速 (rpm)，范围 1～1000">
           <input id="rcpRep2" class="rcp-inp" type="number" min="0" max="20" step="1" data-tip="第 3 档运行次数（0 表示跳过该档）">
-          <input id="rcpLoadPct2" class="rcp-inp rcp-pct" type="number" min="0" max="200" step="1" data-tip="第 3 档加载转矩百分比 (0～200%，0 为空载，标定 2 N·m 正常 103 / 容错 101)">
+          <input id="rcpLoadPct2" class="rcp-inp rcp-pct" type="number" min="0" max="200" step="1" data-tip="第 3 档菱士达 E1000 变频器加载百分比 (0～200%，0 为空载；双三相标定 103 / 五相容错 101，单三相请根据 DYN-200 读数调节)">
         </div>
       </div>
       <div class="rcp-foot">
@@ -330,7 +330,7 @@
   <div class="help-sec">
     <h3 data-i18n="helpDlg.archTitle">1. 本上位机是怎么工作的？（底层原理）</h3>
     <p data-i18n="helpDlg.archBody">• 本软件采用 Rust + Tauri v2 编写（体积轻量、零多余内存），界面层直接替代 MATLAB 自带的 Simulink Real-Time Explorer（slrtexplr）以及过去分散的 AA / BB / CC 手动脚本。
-• 点击左上角「Speedgoat 目标机」的「连接」后，软件在后台无弹窗静默拉起本机 MATLAB R2019a 的官方 slrt 实时引擎，通过标准以太网（192.168.7.1）控制 Speedgoat TargetPC1：包括自动运行 init.m、编译 .slx、下载 .mldatx、在线读写参数、10 kHz File Scope 自动拉取转 .mat。
+• 点击左上角「Speedgoat 目标机」的「连接」后，软件在后台无弹窗静默拉起本机 MATLAB R2019a 的官方 slrt 实时引擎，通过标准以太网（192.168.7.1）控制 Speedgoat TargetPC1：包括自动运行 init.m、编译 .slx、下载 .mldatx、在线读写参数、经 IO581 RS485 控制菱士达 E1000 变频器对拖加载，以及 10 kHz File Scope 自动拉取转 .mat。
 • 同时内置 DYN-200 串口扭矩解码与 R&amp;S RTM2054 示波器网口（192.168.8.2:5025）连通检测、探头实时调零、静态测零、*TRG 触发、读回与削顶提示，全部数据默认归档到当前模型目录 ./file_scopes/&lt;时间戳&gt;_&lt;模型名&gt;/。</p>
   </div>
   <div class="help-sec">
@@ -339,7 +339,7 @@
       <li data-i18n="helpDlg.s1">给强电/弱电与 Speedgoat 目标机上电，在左上角「设备连接」按需分别连接 Speedgoat 目标机、DYN-200 扭矩传感器和 RTM2054 示波器（示波器点 ⚙ 可先做电流探头 350 ms 实时调零）。</li>
       <li data-i18n="helpDlg.s2">点击「选择模型」或直接把 three_phase_demo.slx / normal_demo.slx / ft_demo.slx 拖进窗口，软件自动解析子系统、参数与 TestPoint 信号（单三相模型自动隐藏 UVW 与 x-y 冗余通道）。</li>
       <li data-i18n="helpDlg.s3">首次或修改 init.m / 模型后点「编译并加载」；若已有最新 .mldatx，可在下拉菜单选「快速加载（3 秒）」。</li>
-      <li data-i18n="helpDlg.s4">在左下角「实验工况」设好三档转速、次数与加载方案并点「应用」；顶栏「保存数据」默认全不勾选（秒停不落盘），正式录波时按需勾选 SG / DYN-200 / 示波器。</li>
+      <li data-i18n="helpDlg.s4">在左下角「实验工况」设好三档转速、次数与菱士达 E1000 变频器加载方案（空载 / 单三相 / 双三相 / 五相容错；变频器百分比与转矩并非线性关系，需对照 DYN-200 扭矩读数调节）并点「应用」；顶栏「保存数据」默认全不勾选（秒停不落盘），正式录波时按需勾选 SG / DYN-200 / 示波器。</li>
       <li data-i18n="helpDlg.s5">点击「▶ 启动」开始实时实验；可在第二行切换 1×1 / 1×2 / 2×2 / 3×2 / 1+5 / 3×3 分屏，鼠标悬停曲线直接读数。</li>
       <li data-i18n="helpDlg.s6">实验结束点「■ 安全停机」：转速 &gt;100 rpm 自动预约至 ≤100 rpm 停波；凡勾选了任意保存项，归档后自动弹出 CC 级录波总览窗口并在当轮带时间戳目录内自动保存 1 张高清白底 overview.png。</li>
     </ol>
@@ -355,7 +355,7 @@
     <h3 data-i18n="helpDlg.safeTitle">4. 三重防呆保护 &amp; 正常/容错切线核对</h3>
     <p data-i18n="helpDlg.safeBody">• 防误触锁：运行中严禁切模型、严禁改目标转速/工况配方与 init.m；控制器增益默认上锁，解锁后仅白名单增益放行。
 • 100 rpm 硬安全门限：13 板 CPLD 为互补输出，高速直接停波易桥臂过流，软件固定 100 rpm 为安全停机门槛。
-• 正常/容错硬件核对：跑 normal_demo 需短线 1-3-5 接 N1、2-4-6 接 N2（两中性点隔离）且 OUT3 悬空（LED13-14 灭）；切 ft_demo 前须断强电等母线归 0 V，将 N1-N2 外部短接为单中性点并在低压上电后短接 OUT3-DGND &gt; 2 ms 锁存（LED13-14 亮）。
+• 三模型接线核对：① three_phase_demo（单三相）：短线 1-3-5 接 N1（与 2-4-6 的 N2 隔离），长线 1/3/5 接 1a/3b/5c，长线 2/4/6 拆下并各自独立绝缘悬空（严禁互碰），13 板 OUT3 悬空；② normal_demo（双三相）：短线 1-3-5 接 N1、短线 2-4-6 接 N2（两中性点隔离），六根长线全接，13 板 OUT3 悬空；③ ft_demo（五相容错）：断强电等母线归 0 V，将 6 根短线 1-2-3-4-5-6 全部接在一起（共单中性点），b 相（3 号长线）断开绝缘，低压上电后短接 13 板 OUT3-DGND &gt; 2 ms 锁存（LED13-14 常亮）。
 • 扩展自己的算法模型：把在线可调参数做成 Constant 模块；想在上位机实时观测的信号，直接右键信号线勾选「Test point」即可。</p>
   </div>
   <div class="actions">
@@ -370,7 +370,7 @@
     <img src="mark.svg" alt="" width="34" height="34">
     <div>
       <h2 data-i18n="updCheckDlg.title">检查软件更新</h2>
-      <small data-i18n="updCheckDlg.ver">当前版本：v0.6.20 · 2026-12-28 · GitHub Releases 在线更新</small>
+      <small data-i18n="updCheckDlg.ver">当前版本：v0.6.21 · 2026-12-28 · GitHub Releases 在线更新</small>
     </div>
   </div>
   <div class="about-upd-bar">
@@ -386,7 +386,7 @@
     <img src="mark.svg" alt="" width="36" height="36">
     <div>
       <h2 data-i18n="app.title">Speedgoat 上位机</h2>
-      <small data-i18n="author.sub">v0.6.20 · 无边框监控分屏式半实物台架上位机</small>
+      <small data-i18n="author.sub">v0.6.21 · 无边框监控分屏式半实物台架上位机</small>
     </div>
   </div>
   <dl>

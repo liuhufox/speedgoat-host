@@ -217,7 +217,8 @@ const SUBSYSTEM_TIPS = {
   "TELEMETRY_UNPACK": "1 kHz 双缓冲遥测解包：向上位机无撕裂输出 25 路核心观测信号",
   "IRQ_DISPATCH": "10 kHz 硬件中断调度器：同步触发 ADC 采样、电流环计算与 PWM 更新",
   "FIFO": "10 kHz 高速录波缓冲队列：停机时通过 File Scope 完整导出 .mat",
-  "RS485": "与负载侧变频器的 RS485 通信模块",
+  "VFD": "菱士达 E1000 变频器 RS485 通信与转矩加载模块（给定百分比与实际转矩为非线性关系，需按 DYN-200 读数调节）",
+  "RS485": "与菱士达 E1000 变频器的 RS485 通信模块",
   "Workspace (init.m)": "MATLAB 工作区变量（源自 init.m）：包含电机本体参数、采样周期与限幅常量"
 };
 
@@ -253,7 +254,8 @@ const PARAM_TIPS = {
   "N_WRONG_DIR_TRIP_RPM": "反转保护触发转速阈值 (rpm)",
   "SPD_U_LIM": "速度环输出 q 轴电流限幅 (A)",
   "ID_SET": "d 轴目标电流设定值 (A)，隐极机常规为 0",
-  "G_IQ_REF": "q 轴电流参考限幅或缩放系数"
+  "G_IQ_REF": "q 轴电流参考限幅或缩放系数",
+  "EXP_TORQUE_PCT": "菱士达 E1000 变频器三档加载百分比 [1×3]（0 为空载；变频器并非线性比例关系，需对照 DYN-200 实测扭矩调节）"
 };
 
 function tipForSubsystem(name, prefix) {
@@ -1076,25 +1078,53 @@ let stagedRecipe = null;
 const LOAD_PRESETS_KEY = "sgLoadPresets_v1";
 const DEFAULT_LOAD_PRESETS = [
   { id: "noload", name: "空载", vals: [0, 0, 0] },
-  { id: "norm_2nm", name: "正常双三相", vals: [0, 75, 103] },
-  { id: "ft_2nm", name: "容错五相", vals: [0, 74, 101] },
-  { id: "3ph_1nm", name: "单三相半载", vals: [0, 38, 52] }
+  { id: "3ph", name: "单三相", vals: [0, 0, 0] },
+  { id: "dual_3ph", name: "双三相", vals: [0, 75, 103] },
+  { id: "ft_5ph", name: "五相容错", vals: [0, 74, 101] }
 ];
+const BUILTIN_PRESET_EN = {
+  noload: "No-Load",
+  "3ph": "Single 3-Phase",
+  dual_3ph: "Dual 3-Phase",
+  ft_5ph: "5-Phase FT"
+};
+function displayPresetName(p) {
+  if (!p) return "";
+  if (lang === "en" && BUILTIN_PRESET_EN[p.id]) return BUILTIN_PRESET_EN[p.id];
+  return p.name;
+}
 
 function loadSavedLoadPresets() {
   const raw = safeJsonParse(localStorage.getItem(LOAD_PRESETS_KEY), null);
   if (Array.isArray(raw) && raw.length) {
     const clean = raw.filter(p => p && typeof p.id === "string" && typeof p.name === "string" && Array.isArray(p.vals) && p.vals.length === 3 && p.vals.every(Number.isFinite));
     if (clean.length) {
-      if (!clean.some(p => p.id === "3ph_1nm")) {
-        clean.push({ id: "3ph_1nm", name: "单三相半载", vals: [0, 38, 52] });
+      const byId = new Map();
+      const extras = [];
+      for (const p of clean) {
+        if (p.id === "noload" || p.name === "空载") {
+          byId.set("noload", { id: "noload", name: "空载", vals: [0, 0, 0] });
+        } else if (p.id === "3ph" || p.id === "3ph_1nm" || p.name.includes("单三相")) {
+          const v = sameVec3(p.vals, [0, 38, 52]) ? [0, 0, 0] : p.vals.slice();
+          byId.set("3ph", { id: "3ph", name: "单三相", vals: v });
+        } else if (p.id === "dual_3ph" || p.id === "norm_2nm" || p.name === "正常双三相" || p.name === "双三相") {
+          byId.set("dual_3ph", { id: "dual_3ph", name: "双三相", vals: p.vals.slice() });
+        } else if (p.id === "ft_5ph" || p.id === "ft_2nm" || p.name === "容错五相" || p.name === "五相容错") {
+          byId.set("ft_5ph", { id: "ft_5ph", name: "五相容错", vals: p.vals.slice() });
+        } else {
+          extras.push({ id: p.id, name: p.name, vals: p.vals.slice() });
+        }
       }
-      return clean;
+      const merged = DEFAULT_LOAD_PRESETS.map(d => byId.get(d.id) || { id: d.id, name: d.name, vals: d.vals.slice() });
+      merged.push(...extras);
+      localStorage.setItem(LOAD_PRESETS_KEY, JSON.stringify(merged));
+      return merged;
     }
   }
   return DEFAULT_LOAD_PRESETS.map(p => ({ id: p.id, name: p.name, vals: p.vals.slice() }));
 }
 let loadPresets = loadSavedLoadPresets();
+let selectedLoadPresetId = "noload";
 function saveLoadPresetsToStorage() {
   localStorage.setItem(LOAD_PRESETS_KEY, JSON.stringify(loadPresets));
 }
@@ -1104,22 +1134,29 @@ function sameVec3(a, b) {
 function currentLoadInputs() {
   return [0, 1, 2].map(i => Number($("rcpLoadPct" + i)?.value));
 }
-function renderLoadPresetSelect(preferId = null) {
+function renderLoadPresetSelect(preferId = undefined) {
   const sel = $("rcpLoadPreset");
   if (!sel) return;
   const cur = currentLoadInputs();
   const validCur = cur.every(v => Number.isFinite(v) && v >= 0 && v <= 200);
-  const matched = preferId
-    ? loadPresets.find(p => p.id === preferId)
-    : (validCur ? loadPresets.find(p => sameVec3(p.vals, cur)) : null);
+  if (preferId !== undefined) selectedLoadPresetId = preferId;
+  let active = selectedLoadPresetId ? loadPresets.find(p => p.id === selectedLoadPresetId) : null;
+  if (!active && validCur) {
+    active = loadPresets.find(p => sameVec3(p.vals, cur)) || null;
+    if (active) selectedLoadPresetId = active.id;
+  }
   sel.replaceChildren();
-  if (!matched && validCur) {
+  if (!active && validCur) {
     sel.add(new Option(`${lang === "en" ? "Custom" : "自定义"} (${cur.join("/")})`, "__custom__"));
   }
   for (const p of loadPresets) {
-    sel.add(new Option(`${p.name} (${p.vals.join("/")})`, p.id));
+    const edited = active && active.id === p.id && validCur && !sameVec3(p.vals, cur);
+    const label = edited
+      ? `${displayPresetName(p)} * (${cur.join("/")})`
+      : `${displayPresetName(p)} (${p.vals.join("/")})`;
+    sel.add(new Option(label, p.id));
   }
-  sel.value = matched ? matched.id : (sel.options[0]?.value || "");
+  sel.value = active ? active.id : (sel.options[0]?.value || "");
 }
 
 function findParamEntryByLeaf(leafName) {
@@ -1196,7 +1233,8 @@ function syncRecipeCardFromModel() {
     $("rcpRep" + i).value = String(repeats[i] ?? 0);
     $("rcpLoadPct" + i).value = String(torques[i] ?? 0);
   }
-  renderLoadPresetSelect();
+  const matched = loadPresets.find(p => sameVec3(p.vals, torques));
+  renderLoadPresetSelect(matched ? matched.id : null);
   recipeDirty = false;
   if (stagedRecipe) {
     setRecipeStatus(lang === "en" ? "Staged (auto on load)" : "已暂存(加载生效)", "dirty");
@@ -1312,8 +1350,10 @@ function initRecipeCardBindings() {
   }
   $("rcpLoadPreset").onchange = () => {
     const id = $("rcpLoadPreset").value;
+    if (id === "__custom__") { selectedLoadPresetId = null; return; }
     const hit = loadPresets.find(p => p.id === id);
     if (!hit) return;
+    selectedLoadPresetId = hit.id;
     for (let i = 0; i < 3; i++) $("rcpLoadPct" + i).value = String(hit.vals[i]);
     markDirty(false);
     renderLoadPresetSelect(hit.id);
@@ -1322,14 +1362,14 @@ function initRecipeCardBindings() {
   on("btnLoadPresetSave", () => {
     const vals = currentLoadInputs();
     if (!vals.every(v => Number.isFinite(v) && v >= 0 && v <= 200)) throw Error("三档加载百分比需为 0～200 之间的有效数字");
-    const curId = $("rcpLoadPreset").value;
+    const curId = $("rcpLoadPreset").value !== "__custom__" ? $("rcpLoadPreset").value : selectedLoadPresetId;
     const hit = loadPresets.find(p => p.id === curId);
     if (!hit) { openNewLoadPresetDialog(); return; }
     hit.vals = vals.slice();
     saveLoadPresetsToStorage();
     renderLoadPresetSelect(hit.id);
     refreshRecipeCardVisuals();
-    log(`已更新加载方案「${hit.name}」→ [${vals.join(", ")}]%`);
+    log(`已更新加载方案「${displayPresetName(hit)}」→ [${vals.join(", ")}]%`);
   });
   on("btnLoadPresetAdd", () => openNewLoadPresetDialog());
   on("saveLoadPresetOk", () => {
@@ -1362,7 +1402,7 @@ function initRecipeCardBindings() {
     loadPresets.splice(idx, 1);
     if (!loadPresets.length) loadPresets.push({ id: "noload", name: "空载", vals: [0, 0, 0] });
     saveLoadPresetsToStorage();
-    renderLoadPresetSelect();
+    renderLoadPresetSelect(loadPresets[0].id);
     refreshRecipeCardVisuals();
     log(`已删除加载方案「${name}」`);
   });
