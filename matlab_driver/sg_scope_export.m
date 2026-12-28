@@ -50,4 +50,13 @@ if model.irq
     files{end+1} = fullfile(dirOut, 'irq_10k.mat');
     save(files{end}, 'packet', 'frames', 'slot', 'header', 'time_s', 'tailDownloaded', 'irqTail', '-v7.3');
 end
+try
+    auxDir = fullfile(dirOut, '附属文件');
+    if ~exist(auxDir, 'dir'), mkdir(auxDir); end
+    ovFile = fullfile(auxDir, 'overview_sg.mat');
+    sg_make_overview_mat(dirOut, ovFile);
+    files{end+1} = ovFile;
+catch err
+    warning('Overview MAT v6 cache skipped: %s', err.message);
+end
 end

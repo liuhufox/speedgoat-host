@@ -64,7 +64,7 @@ function safeJsonParse(raw, fallback) {
   try { const v = JSON.parse(raw); return v == null ? fallback : v; } catch { return fallback; }
 }
 
-document.querySelectorAll(".x").forEach(x => {
+document.querySelectorAll(".x, [data-cancel]").forEach(x => {
   x.onclick = () => x.closest("dialog").close("no");
 });
 
@@ -134,10 +134,10 @@ let path = "", port = "", dynLive = false, rtmConnected = false;
 let model = emptyModel(), scannedModels = [], loadSeq = 0;
 let view = null, key = "", params = {}, initial = {}, syncedIds = new Set();
 
-// 3 路独立停机保存勾 + 自定义固定保存文件夹（留空则默认跟随当前模型 ./file_scopes）
-let saveSg = localStorage.sgSaveSg !== "0";
-let saveDyn = localStorage.sgSaveDyn !== "0";
-let saveScope = localStorage.sgSaveScope === "1";
+// 3 路独立停机保存勾（每次启动默认全不勾选，日常调参秒停不落盘；勾任意 ≥1 路停机自动归档并弹 CC 总览图）
+let saveSg = false;
+let saveDyn = false;
+let saveScope = false;
 let customSaveDir = localStorage.sgCustomSaveDir || "";
 
 // 监控分屏与时间窗
@@ -347,8 +347,45 @@ function initWindowFrame() {
   }).catch(() => {});
 }
 
-// 监控画布状态
-const sdiColors = ["#3b82f6", "#f59e0b", "#10b981", "#8b5cf6", "#06b6d4", "#ef4444", "#ec4899"];
+// ========== 论文级黑白双底色曲线配色规范（对齐四篇小论文定版色板） ==========
+const SG_PALETTE = {
+  light: {
+    ref: "#C83E37",   // 给定/参考值：论文朱砂红 (虚线)
+    meas: "#1D3557",  // 实测/跟随值：论文藏青蓝 (实线)
+    a: "#1D3557",     // 第一套 ABC 实线：藏青蓝 / 琥珀橙 / 松石青
+    b: "#D97706",
+    c: "#1B786E",
+    u: "#C83E37",     // 第二套 UVW 虚线：朱砂红 / 森林绿 / 皇家紫
+    v: "#2E7D32",
+    w: "#6D3B9E",
+    extra: ["#1D3557", "#C83E37", "#1B786E", "#D97706", "#6D3B9E", "#2E7D32"]
+  },
+  dark: {
+    ref: "#FF6B6B",   // 给定/参考值：高亮珊瑚朱红 (虚线)
+    meas: "#38BDF8",  // 实测/跟随值：高亮冰川蓝 (实线)
+    a: "#38BDF8",     // 第一套 ABC 实线：冰川蓝 / 琥珀金 / 薄荷青
+    b: "#FBBF24",
+    c: "#2DD4BF",
+    u: "#FF6B6B",     // 第二套 UVW 虚线：珊瑚红 / 荧光翠绿 / 薰衣草紫
+    v: "#4ADE80",
+    w: "#C084FC",
+    extra: ["#38BDF8", "#FF6B6B", "#2DD4BF", "#FBBF24", "#C084FC", "#4ADE80"]
+  }
+};
+function activePalette(mode = theme) {
+  return mode === "light" ? SG_PALETTE.light : SG_PALETTE.dark;
+}
+function resolveOvTraceStyle(tr, mode, idx) {
+  const pal = activePalette(mode);
+  let color = pal.meas;
+  if (tr.role === "ref") color = pal.ref;
+  else if (tr.role === "meas") color = pal.meas;
+  else if (tr.phase && pal[tr.phase]) color = pal[tr.phase];
+  else color = pal.extra[idx % pal.extra.length];
+  const dash = tr.dash ? (tr.role === "ref" ? [6, 4] : [5, 3]) : undefined;
+  return { color, dash };
+}
+
 const syncGroup = uPlot.sync("sg-cctv-sync");
 let panes = [];
 let paneWidgets = new Map(); // paneId -> { kind, uplots: [{u, defs, box}], ... }
@@ -356,9 +393,7 @@ let paneWidgets = new Map(); // paneId -> { kind, uplots: [{u, defs, box}], ... 
 // ========== 信号智能匹配（兼容新版 demo 与老版 FT/RESO） ==========
 const BUILTIN_SIGNALS = [
   { key: "builtin:rpm",    zh: "实测转速 n_meas (rpm)", en: "Measured Speed n_meas (rpm)", unit: "rpm", get: p => p?.rpm },
-  { key: "builtin:shaft",  zh: "DYN-200 轴转速 (rpm)",  en: "Shaft Speed (rpm)",           unit: "rpm", get: p => p?.meter_valid ? p.shaft : null },
   { key: "builtin:torque", zh: "轴端扭矩 (N·m)",        en: "Shaft Torque (N·m)",          unit: "N·m", get: p => p?.meter_valid ? p.torque : null },
-  { key: "builtin:power",  zh: "机械功率 (W)",          en: "Mech Power (W)",              unit: "W",   get: p => p?.meter_valid ? p.power : null },
   { key: "builtin:time",   zh: "运行时间 (s)",          en: "Elapsed Time (s)",            unit: "s",   get: p => p?.t }
 ];
 
@@ -427,41 +462,41 @@ function sortedCustomSignals() {
 }
 
 function resolvePresetTraces(pane) {
+  const pal = activePalette(theme);
   const mk = (sigKey, label, color, dash = null) => sigKey ? { signal: sigKey, label, color, dash } : null;
   switch (pane.preset) {
     case "speed": {
       const nRef = findBioSignal(["n_ref", "clamp_speed_ref", "exp_speed_target_rpm"]);
       const out = [
-        mk(nRef, "n_ref", "#f59e0b", [5, 4]),
-        mk("builtin:rpm", "n_meas", "#3b82f6"),
-        ...(port ? [mk("builtin:shaft", "n_shaft", "#10b981", [2, 3])] : [])
+        mk("builtin:rpm", "n_meas", pal.meas),
+        mk(nRef, "n_ref", pal.ref, [6, 4])
       ].filter(Boolean);
       return { groups: [{ title: "", traces: out }] };
     }
     case "iq": {
       const out = [
-        mk(findBioSignal(["iq_ref"]), "iq_ref", "#f59e0b", [5, 4]),
-        mk(findBioSignal(["iq_meas", "iq"]), "iq", "#10b981")
+        mk(findBioSignal(["iq_meas", "iq"]), "iq", pal.meas),
+        mk(findBioSignal(["iq_ref"]), "iq_ref", pal.ref, [6, 4])
       ].filter(Boolean);
-      return { groups: [{ title: "", traces: out.length ? out : [mk("builtin:rpm", "n_meas", "#3b82f6")] }] };
+      return { groups: [{ title: "", traces: out.length ? out : [mk("builtin:rpm", "n_meas", pal.meas)] }] };
     }
     case "id": {
       const out = [
-        mk(findBioSignal(["id_ref"]), "id_ref", "#f59e0b", [5, 4]),
-        mk(findBioSignal(["id_meas", "id"]), "id", "#06b6d4")
+        mk(findBioSignal(["id_meas", "id"]), "id", pal.meas),
+        mk(findBioSignal(["id_ref"]), "id_ref", pal.ref, [6, 4])
       ].filter(Boolean);
-      return { groups: [{ title: "", traces: out.length ? out : [mk("builtin:rpm", "n_meas", "#3b82f6")] }] };
+      return { groups: [{ title: "", traces: out.length ? out : [mk("builtin:rpm", "n_meas", pal.meas)] }] };
     }
     case "phase": {
       const abc = [
-        mk(findBioSignal(["ia"]), "ia", "#3b82f6"),
-        mk(findBioSignal(["ib"]), "ib", "#f59e0b"),
-        mk(findBioSignal(["ic"]), "ic", "#10b981")
+        mk(findBioSignal(["ia"]), "ia", pal.a),
+        mk(findBioSignal(["ib"]), "ib", pal.b),
+        mk(findBioSignal(["ic"]), "ic", pal.c)
       ].filter(Boolean);
       const uvw = [
-        mk(findBioSignal(["iu"]), "iu", "#8b5cf6"),
-        mk(findBioSignal(["iv"]), "iv", "#06b6d4"),
-        mk(findBioSignal(["iw"]), "iw", "#ef4444")
+        mk(findBioSignal(["iu"]), "iu", pal.u, [5, 3]),
+        mk(findBioSignal(["iv"]), "iv", pal.v, [5, 3]),
+        mk(findBioSignal(["iw"]), "iw", pal.w, [5, 3])
       ].filter(Boolean);
       if (pane.split && abc.length && uvw.length) {
         return { groups: [{ title: "ABC", traces: abc }, { title: "UVW", traces: uvw }] };
@@ -470,14 +505,14 @@ function resolvePresetTraces(pane) {
     }
     case "duty": {
       const abc = [
-        mk(findBioSignal(["duty_a"]), "duty_a", "#3b82f6"),
-        mk(findBioSignal(["duty_b"]), "duty_b", "#f59e0b"),
-        mk(findBioSignal(["duty_c"]), "duty_c", "#10b981")
+        mk(findBioSignal(["duty_a"]), "duty_a", pal.a),
+        mk(findBioSignal(["duty_b"]), "duty_b", pal.b),
+        mk(findBioSignal(["duty_c"]), "duty_c", pal.c)
       ].filter(Boolean);
       const uvw = [
-        mk(findBioSignal(["duty_u"]), "duty_u", "#8b5cf6"),
-        mk(findBioSignal(["duty_v"]), "duty_v", "#06b6d4"),
-        mk(findBioSignal(["duty_w"]), "duty_w", "#ef4444")
+        mk(findBioSignal(["duty_u"]), "duty_u", pal.u, [5, 3]),
+        mk(findBioSignal(["duty_v"]), "duty_v", pal.v, [5, 3]),
+        mk(findBioSignal(["duty_w"]), "duty_w", pal.w, [5, 3])
       ].filter(Boolean);
       if (pane.split && abc.length && uvw.length) {
         return { groups: [{ title: "ABC", traces: abc }, { title: "UVW", traces: uvw }] };
@@ -488,18 +523,17 @@ function resolvePresetTraces(pane) {
       return {
         groups: [{
           title: "",
-          traces: [
-            mk("builtin:torque", "Torque (N·m)", "#f59e0b"),
-            mk("builtin:power", "Power (W)", "#06b6d4")
-          ]
+          traces: [mk("builtin:torque", "Torque (N·m)", pal.meas)]
         }]
       };
     }
     case "custom": {
-      const list = (pane.customSignals || []).map((sigKey, i) => ({
+      const raw = pane.customSignals || [];
+      const list = raw.map((sigKey, i) => ({
         signal: sigKey,
         label: signalLabel(sigKey),
-        color: sdiColors[i % sdiColors.length],
+        color: raw.length === 2 ? (i === 0 ? pal.meas : pal.ref) : pal.extra[i % pal.extra.length],
+        dash: raw.length === 2 && i === 1 ? [5, 3] : null,
         removable: true
       }));
       return { groups: [{ title: "", traces: list }] };
@@ -826,12 +860,13 @@ function renderPlotPane(pane, container, legBox, el, gridStroke, axisStroke, sav
     const plotBox = splitMode ? make("div", wrap, null, "plot-sub") : wrap;
     if (splitMode && grp.title) make("span", plotBox, grp.title, "plot-sub-tag");
 
+    const pal = activePalette(theme);
     const defs = grp.traces.map((tr, i) => ({
       signal: tr.signal,
       label: tr.label,
       get: resolveSignalGetter(tr.signal),
-      stroke: tr.color || sdiColors[i % sdiColors.length],
-      width: i === 0 ? 1.8 : 1.45,
+      stroke: tr.color || pal.extra[i % pal.extra.length],
+      width: tr.dash ? 1.75 : 1.75,
       dash: tr.dash || undefined,
       removable: !!tr.removable,
       show: true
@@ -874,7 +909,7 @@ function renderPlotPane(pane, container, legBox, el, gridStroke, axisStroke, sav
             if (!self.series[i + 1]?.show) return;
             const v = d.get(row);
             const vs = Number.isFinite(v) ? (Math.abs(v) >= 100 ? v.toFixed(1) : v.toFixed(3)) : "—";
-            html += `<div class="pht-row"><i style="background:${d.stroke}"></i><span>${d.label}</span><b>${vs}</b></div>`;
+            html += `<div class="pht-row"><i class="${d.dash ? "is-dash" : ""}" style="color:${d.stroke}"></i><span>${d.label}</span><b>${vs}</b></div>`;
             shownAny = true;
           });
           if (!shownAny) { tip.hidden = true; return; }
@@ -896,10 +931,11 @@ function renderPlotPane(pane, container, legBox, el, gridStroke, axisStroke, sav
     }, colsFor(data, defs), plotBox);
     applyTimeWindow(u, data);
 
-    // 仿 MATLAB 图例点击显隐单条曲线
+    // 仿 MATLAB 图例点击显隐单条曲线（实线/虚线真实呈现）
     defs.forEach((d, idx) => {
       const btn = make("button", legBox);
-      make("i", btn).style.background = d.stroke;
+      const sw = make("i", btn, null, d.dash ? "is-dash" : "");
+      sw.style.color = d.stroke;
       btn.append(d.label);
       if (d.show === false) btn.classList.add("off");
       btn.onclick = ev => {
@@ -1340,7 +1376,6 @@ function updateHud(point) {
     safeTag.className = "safe-tag";
   }
   show("hudTorque", point?.meter_valid && Number.isFinite(point.torque) ? point.torque.toFixed(2) : "—");
-  show("hudPower", point?.meter_valid && Number.isFinite(point.power) ? point.power.toFixed(1) : "—");
 
   const elapsed = Number.isFinite(point?.exec_t) ? point.exec_t : (Number.isFinite(point?.t) ? point.t : 0);
   const total = resolveTotalDuration(point);
@@ -1470,15 +1505,15 @@ $("timeWinSec").onchange = () => {
   }
 };
 
-// ========== 3 路独立停机存盘勾 ==========
+// ========== 3 路独立停机存盘勾（默认全不选，仅本次会话保持） ==========
 function syncSaveChecks() {
   $("chkSaveSg").checked = saveSg;
   $("chkSaveDyn").checked = saveDyn;
   $("chkSaveScope").checked = saveScope;
 }
-$("chkSaveSg").onchange = () => { saveSg = $("chkSaveSg").checked; localStorage.sgSaveSg = saveSg ? "1" : "0"; };
-$("chkSaveDyn").onchange = () => { saveDyn = $("chkSaveDyn").checked; localStorage.sgSaveDyn = saveDyn ? "1" : "0"; };
-$("chkSaveScope").onchange = () => { saveScope = $("chkSaveScope").checked; localStorage.sgSaveScope = saveScope ? "1" : "0"; sync(); };
+$("chkSaveSg").onchange = () => { saveSg = $("chkSaveSg").checked; };
+$("chkSaveDyn").onchange = () => { saveDyn = $("chkSaveDyn").checked; };
+$("chkSaveScope").onchange = () => { saveScope = $("chkSaveScope").checked; sync(); };
 
 // ========== 侧栏/抽屉折叠与分割条 ==========
 on("btnToggleSidebar", () => { $("leftPane").classList.toggle("collapsed"); requestAnimationFrame(resizeAllCharts); });
@@ -2014,6 +2049,21 @@ function selectModel(m, keepPanes = false) {
   if (!keepPanes) {
     const validPanes = Array.isArray(view.panes) && view.panes.length === 9 ? view.panes : null;
     panes = validPanes || defaultPanesForModel();
+    if (validPanes) {
+      const retired = new Set(["builtin:shaft", "builtin:power"]);
+      let migrated = false;
+      for (const pane of panes) {
+        if (Array.isArray(pane.customSignals) && pane.customSignals.some(k => retired.has(k))) {
+          pane.customSignals = pane.customSignals.filter(k => !retired.has(k));
+          migrated = true;
+        }
+        if (retired.has(pane.statSignal)) {
+          pane.statSignal = pane.statSignal === "builtin:shaft" ? "builtin:rpm" : "builtin:torque";
+          migrated = true;
+        }
+      }
+      if (migrated) persist();
+    }
   }
   runSignalPaths = null;
   updateSaveDirHints();
@@ -2256,6 +2306,8 @@ on("start", () => work(async () => {
   log(saveScope ? "示波器测零与预触发布防中 …" : "正在启动 Speedgoat 实时实验 …");
   const gains = scopeChannels.map(ch => scopeGains[ch] || 100);
   const stopTimeEst = computeOnlineRecipeStopTime();
+  await stopZero();
+  renderStage(null);
   const dir = await request("start", {
     model_dir: modelDirOf(path), model_name: model.name,
     custom_save_dir: customSaveDir || null,
@@ -2263,6 +2315,9 @@ on("start", () => work(async () => {
     scope_addr: scopeAddr, scope_channels: scopeChannels, gain: gains,
     speed: speedPath, tail: "", signals: rpcSignals,
     stop_time: Number.isFinite(stopTimeEst) && stopTimeEst > 0 ? stopTimeEst : null
+  }).catch(e => {
+    if (saveScope) renderStage({ stage: "error", warn: true });
+    throw e;
   });
   last = dir || "";
   updateSaveDirHints();
@@ -2286,6 +2341,501 @@ if ($("btnSaveDirMore")) {
   };
 }
 on("menuOpenSaveDir", async () => { $("saveDirMenu").hidden = true; await openActiveSaveFolder(); });
+on("menuOpenOverview", async () => { $("saveDirMenu").hidden = true; if (!running && !saving && !pending) await browseAndOpenOverview(); });
+on("btnOverview", async () => {
+  if (running || saving || pending) return;
+  if (last) await openRunOverview(last, { autoExportPng: false });
+  else await browseAndOpenOverview();
+});
+
+// ========== CC 级实验录波总览弹窗与出版级白底/黑底 PNG 导出 ==========
+let ovState = { dir: "", data: null, mode: "light", uplots: [], zoom: null };
+let ovReqSeq = 0;
+let ovZoomTimer = null;
+const ovSyncGroup = uPlot.sync("sg-overview-sync");
+
+function destroyOverviewPlots() {
+  for (const up of ovState.uplots) {
+    try { up.u.destroy(); } catch (_) {}
+  }
+  ovState.uplots = [];
+}
+
+function setOvStatus(text = "", err = false) {
+  const el = $("ovStatus");
+  if (!el) return;
+  el.textContent = text;
+  el.hidden = !text;
+  el.classList.toggle("err", !!err);
+}
+
+function fmtTimeTick(val, span) {
+  const dec = span < 0.005 ? 5 : span < 0.05 ? 4 : span < 1.5 ? 3 : 1;
+  return Number(val).toFixed(dec);
+}
+
+function alignPanelSeriesForUplot(traces) {
+  if (!traces.length) return [[0, 1]];
+  // Strictly check element-by-element timestamp equality (H1: independent min-max decimation has different extremum timestamps).
+  let same = true;
+  const t0 = traces[0].t || [];
+  for (let k = 1; k < traces.length && same; k++) {
+    const tk = traces[k].t || [];
+    if (tk.length !== t0.length) { same = false; break; }
+    for (let i = 0; i < t0.length; i++) {
+      if (tk[i] !== t0[i]) { same = false; break; }
+    }
+  }
+  if (same) {
+    return [t0.length ? t0 : [0, 1], ...traces.map(tr => tr.y?.length ? tr.y : [null, null])];
+  }
+  const timeSet = new Set();
+  for (const tr of traces) for (const tv of (tr.t || [])) timeSet.add(tv);
+  const allT = Array.from(timeSet).sort((a, b) => a - b);
+  if (!allT.length) return [[0, 1], ...traces.map(() => [null, null])];
+  const idxMap = new Map();
+  allT.forEach((v, i) => idxMap.set(v, i));
+  const ys = traces.map(tr => {
+    const arr = new Array(allT.length).fill(null);
+    const tt = tr.t || [], yy = tr.y || [];
+    for (let i = 0; i < tt.length; i++) {
+      const p = idxMap.get(tt[i]);
+      if (p != null) arr[p] = yy[i];
+    }
+    return arr;
+  });
+  return [allT, ...ys];
+}
+
+function scheduleOverviewZoom(x0, x1) {
+  clearTimeout(ovZoomTimer);
+  ovZoomTimer = setTimeout(() => {
+    ovZoomTimer = null;
+    reloadOverviewZoom(x0, x1);
+  }, 15);
+}
+
+function renderOverviewGrid() {
+  destroyOverviewPlots();
+  const grid = $("ovGrid");
+  if (!grid || !ovState.data) return;
+  const ov = ovState.data;
+  const mode = ovState.mode;
+  const isWhite = mode === "light";
+  grid.className = "ov-grid " + (isWhite ? "ov-paper-white" : "ov-paper-dark") + (ov.panels.length === 1 ? " ov-single" : "");
+  $("btnOvWhite").classList.toggle("active", isWhite);
+  $("btnOvDark").classList.toggle("active", !isWhite);
+  grid.replaceChildren();
+
+  const axisStroke = isWhite ? "#334155" : "#94a3b8";
+  const gridStroke = isWhite ? "#dce4ee" : "#262d3b";
+
+  ov.panels.forEach((panel, pIdx) => {
+    const isLastOdd = ov.panels.length > 1 && ov.panels.length % 2 === 1 && pIdx === ov.panels.length - 1;
+    const card = make("section", grid, null, "ov-card" + (isLastOdd ? " ov-span2" : ""));
+    const head = make("div", card, null, "ov-card-head");
+    make("span", head, panel.tag || "", "ov-tag");
+    const title = lang === "en" ? (panel.title_en || panel.title_zh) : panel.title_zh;
+    make("span", head, panel.unit ? `${title} (${panel.unit})` : title);
+    if (panel.subtitle) make("span", head, `· ${panel.subtitle}`, "ov-sub");
+    const leg = make("div", head, null, "ov-leg");
+    const box = make("div", card, null, "ov-plot");
+
+    const traces = panel.traces || [];
+    const uData = alignPanelSeriesForUplot(traces);
+    const styled = traces.map((tr, i) => ({ ...tr, ...resolveOvTraceStyle(tr, mode, i) }));
+
+    const tip = make("div", box, null, "plot-hover-tip");
+    tip.hidden = true;
+    box.addEventListener("mouseleave", () => { tip.hidden = true; });
+
+    const axisStyle = { stroke: axisStroke, font: "10.5px Consolas", grid: { stroke: gridStroke, width: 1 }, ticks: { show: false }, gap: 4 };
+    const u = new uPlot({
+      width: Math.max(300, box.clientWidth || 560),
+      height: Math.max(165, box.clientHeight || 195),
+      legend: { show: false },
+      cursor: { sync: { key: ovSyncGroup.key }, drag: { x: true, y: false, setScale: false } },
+      scales: { x: { time: false }, y: { auto: true } },
+      axes: [
+        {
+          ...axisStyle,
+          size: 22,
+          values: (self, v) => {
+            const span = Math.abs((self.scales.x.max ?? 1) - (self.scales.x.min ?? 0)) || 1;
+            return v.map(x => fmtTimeTick(x, span) + "s");
+          }
+        },
+        { ...axisStyle, scale: "y", size: 48 }
+      ],
+      series: [
+        {},
+        ...styled.map(s => ({
+          label: s.label,
+          stroke: s.color,
+          width: 1.65,
+          dash: s.dash,
+          spanGaps: true
+        }))
+      ],
+      hooks: {
+        setSelect: [self => {
+          if (self.select.width <= 6) return;
+          const x0 = self.posToVal(self.select.left, "x");
+          const x1 = self.posToVal(self.select.left + self.select.width, "x");
+          self.setSelect({ left: 0, top: 0, width: 0, height: 0 }, false);
+          if (Number.isFinite(x0) && Number.isFinite(x1) && x1 - x0 > 1e-5) {
+            scheduleOverviewZoom(x0, x1);
+          }
+        }],
+        setCursor: [self => {
+          const idx = self.cursor.idx;
+          if (idx == null || idx < 0 || idx >= uData[0].length || self.cursor.left < 0) {
+            tip.hidden = true;
+            return;
+          }
+          const tv = uData[0][idx];
+          let html = `<div class="pht-t">t = ${Number(tv).toFixed(4)} s</div>`;
+          let any = false;
+          styled.forEach((s, i) => {
+            if (!self.series[i + 1]?.show) return;
+            const v = uData[i + 1][idx];
+            if (!Number.isFinite(v)) return;
+            html += `<div class="pht-row"><i class="${s.dash ? "is-dash" : ""}" style="color:${s.color}"></i><span>${s.label}</span><b>${Math.abs(v) >= 100 ? v.toFixed(1) : v.toFixed(3)}</b></div>`;
+            any = true;
+          });
+          if (!any) { tip.hidden = true; return; }
+          tip.innerHTML = html;
+          tip.hidden = false;
+          const overRect = self.over.getBoundingClientRect();
+          const boxRect = box.getBoundingClientRect();
+          const cx = (overRect.left - boxRect.left) + self.cursor.left;
+          const cy = (overRect.top - boxRect.top) + Math.max(4, self.cursor.top);
+          const tw = tip.offsetWidth || 125;
+          let left = cx + 12;
+          if (left + tw > box.clientWidth - 6) left = Math.max(6, cx - tw - 12);
+          tip.style.left = left + "px";
+          tip.style.top = Math.min(Math.max(6, cy - 20), Math.max(6, box.clientHeight - 58)) + "px";
+        }]
+      }
+    }, uData, box);
+
+    box.ondblclick = () => { if (ovState.zoom) reloadOverviewZoom(null, null); };
+
+    styled.forEach((s, idx) => {
+      const btn = make("button", leg);
+      const sw = make("i", btn, null, s.dash ? "is-dash" : "");
+      sw.style.color = s.color;
+      btn.append(s.label);
+      btn.onclick = () => {
+        const vis = !u.series[idx + 1].show;
+        u.setSeries(idx + 1, { show: vis });
+        btn.classList.toggle("off", !vis);
+      };
+    });
+
+    ovState.uplots.push({ u, box });
+  });
+
+  requestAnimationFrame(() => {
+    for (const up of ovState.uplots) {
+      const w = up.box.clientWidth, h = up.box.clientHeight;
+      if (w > 80 && h > 80) up.u.setSize({ width: w, height: h });
+    }
+  });
+}
+
+function niceTicks(minV, maxV, count = 5) {
+  if (!Number.isFinite(minV) || !Number.isFinite(maxV)) return [0, 1];
+  if (Math.abs(maxV - minV) < 1e-12) {
+    const pad = Math.abs(minV) > 1e-6 ? Math.abs(minV) * 0.2 : 1;
+    minV -= pad; maxV += pad;
+  }
+  const span = maxV - minV;
+  const raw = span / Math.max(2, count);
+  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const norm = raw / mag;
+  const step = (norm <= 1.5 ? 1 : norm <= 3 ? 2 : norm <= 7 ? 5 : 10) * mag;
+  const start = Math.ceil(minV / step) * step;
+  const ticks = [];
+  for (let v = start; v <= maxV + step * 1e-6; v += step) {
+    ticks.push(Math.abs(v) < 1e-12 ? 0 : Number(v.toPrecision(10)));
+  }
+  return ticks.length >= 2 ? ticks : [minV, maxV];
+}
+
+function renderPublicationOverviewCanvas(ov, mode = "light") {
+  const isWhite = mode === "light";
+  const panels = ov.panels || [];
+  const cols = panels.length === 1 ? 1 : 2;
+  const rows = Math.ceil(panels.length / cols);
+  const W = 2200;
+  const padX = 56, headerH = 88, gapX = 52, gapY = 48, cellH = 390, footH = 36;
+  const H = headerH + rows * cellH + Math.max(0, rows - 1) * gapY + footH;
+  const canvas = document.createElement("canvas");
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d");
+
+  const bg = isWhite ? "#FFFFFF" : "#11141A";
+  const cardBg = isWhite ? "#FFFFFF" : "#1D222C";
+  const ink = isWhite ? "#111827" : "#E8EDF5";
+  const muted = isWhite ? "#475569" : "#94A3B8";
+  const frameEdge = isWhite ? "#475569" : "#475569";
+  const gridCol = isWhite ? "#DCE4EE" : "#283244";
+
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // Title & source badges
+  ctx.fillStyle = ink;
+  ctx.font = 'bold 28px "Times New Roman","Microsoft YaHei UI","SimSun",sans-serif';
+  ctx.textBaseline = "middle";
+  ctx.fillText(`Speedgoat 实验录波总览  ·  ${ov.name || ""}`, padX, 34);
+  ctx.fillStyle = muted;
+  ctx.font = '18px Consolas,"Microsoft YaHei UI",sans-serif';
+  const srcTxt = (ov.sources || []).map(s => s.label).join("   |   ")
+    + (ovState.zoom ? `   |   放大窗口 [${ovState.zoom[0].toFixed(3)}, ${ovState.zoom[1].toFixed(3)}] s` : "");
+  ctx.fillText(srcTxt, padX, 66);
+
+  const cellW = (W - padX * 2 - (cols - 1) * gapX) / cols;
+
+  panels.forEach((panel, idx) => {
+    const isLastOdd = panels.length > 1 && panels.length % 2 === 1 && idx === panels.length - 1;
+    const r = Math.floor(idx / cols);
+    const c = isLastOdd ? 0 : (idx % cols);
+    const x0 = padX + c * (cellW + gapX);
+    const y0 = headerH + r * (cellH + gapY);
+    const w = isLastOdd ? (W - padX * 2) : cellW;
+    const h = cellH;
+
+    // Subplot background
+    ctx.fillStyle = cardBg;
+    ctx.fillRect(x0, y0, w, h);
+
+    // Header title + legend
+    const titleStr = `${panel.tag || ""} ${panel.title_zh}${panel.unit ? ` (${panel.unit})` : ""}`;
+    ctx.fillStyle = ink;
+    ctx.font = 'bold 20px "Times New Roman","Microsoft YaHei UI","SimSun",sans-serif';
+    ctx.textAlign = "left";
+    ctx.fillText(titleStr, x0 + 8, y0 + 20);
+
+    const traces = (panel.traces || []).map((tr, i) => ({ ...tr, ...resolveOvTraceStyle(tr, mode, i) }));
+    // Right-aligned legend with solid/dashed strokes
+    ctx.font = '17px "Times New Roman",Consolas,sans-serif';
+    let lx = x0 + w - 12;
+    for (let i = traces.length - 1; i >= 0; i--) {
+      const tr = traces[i];
+      const tw = ctx.measureText(tr.label).width;
+      lx -= tw;
+      ctx.fillStyle = ink;
+      ctx.textAlign = "left";
+      ctx.fillText(tr.label, lx, y0 + 20);
+      lx -= 32;
+      ctx.save();
+      ctx.strokeStyle = tr.color;
+      ctx.lineWidth = 3.0;
+      if (tr.dash) ctx.setLineDash(tr.dash.map(v => v * 1.4));
+      ctx.beginPath();
+      ctx.moveTo(lx, y0 + 20);
+      ctx.lineTo(lx + 24, y0 + 20);
+      ctx.stroke();
+      ctx.restore();
+      lx -= 16;
+    }
+
+    // Plot area rectangle
+    const px = x0 + 82, py = y0 + 44, pw = w - 98, ph = h - 94;
+
+    // Compute data bounds
+    let xMin = Infinity, xMax = -Infinity, yMin = Infinity, yMax = -Infinity;
+    for (const tr of traces) {
+      const tt = tr.t || [], yy = tr.y || [];
+      for (let i = 0; i < tt.length; i++) {
+        const tv = tt[i], yv = yy[i];
+        if (!Number.isFinite(tv) || !Number.isFinite(yv)) continue;
+        if (tv < xMin) xMin = tv;
+        if (tv > xMax) xMax = tv;
+        if (yv < yMin) yMin = yv;
+        if (yv > yMax) yMax = yv;
+      }
+    }
+    if (!Number.isFinite(xMin) || xMax <= xMin) { xMin = 0; xMax = 1; }
+    if (!Number.isFinite(yMin)) { yMin = -1; yMax = 1; }
+    const yPad = Math.abs(yMax - yMin) > 1e-9 ? (yMax - yMin) * 0.08 : (Math.abs(yMin) > 1e-6 ? Math.abs(yMin) * 0.2 : 1);
+    yMin -= yPad; yMax += yPad;
+
+    const mapX = v => px + ((v - xMin) / (xMax - xMin)) * pw;
+    const mapY = v => py + ph - ((v - yMin) / (yMax - yMin)) * ph;
+
+    // Grid & ticks
+    const yTicks = niceTicks(yMin, yMax, 4);
+    const xTicks = niceTicks(xMin, xMax, 6);
+    ctx.strokeStyle = gridCol;
+    ctx.lineWidth = 1.0;
+    for (const yv of yTicks) {
+      const yy = mapY(yv);
+      if (yy < py || yy > py + ph) continue;
+      ctx.beginPath(); ctx.moveTo(px, yy); ctx.lineTo(px + pw, yy); ctx.stroke();
+    }
+
+    // Clipped waveforms
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(px, py, pw, ph);
+    ctx.clip();
+    for (const tr of traces) {
+      const tt = tr.t || [], yy = tr.y || [];
+      if (tt.length < 2) continue;
+      ctx.strokeStyle = tr.color;
+      ctx.lineWidth = tr.role === "ref" ? 2.4 : (traces.length >= 6 ? 1.7 : 2.1);
+      ctx.setLineDash(tr.dash ? tr.dash.map(v => v * 1.5) : []);
+      ctx.beginPath();
+      let started = false;
+      for (let i = 0; i < tt.length; i++) {
+        if (!Number.isFinite(tt[i]) || !Number.isFinite(yy[i])) { started = false; continue; }
+        const cx = mapX(tt[i]), cy = mapY(yy[i]);
+        if (!started) { ctx.moveTo(cx, cy); started = true; }
+        else ctx.lineTo(cx, cy);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Axes box & inward ticks
+    ctx.strokeStyle = frameEdge;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(px, py, pw, ph);
+
+    ctx.fillStyle = ink;
+    ctx.font = '16px "Times New Roman",Consolas,sans-serif';
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    for (const yv of yTicks) {
+      const yy = mapY(yv);
+      if (yy < py - 1 || yy > py + ph + 1) continue;
+      ctx.beginPath(); ctx.moveTo(px, yy); ctx.lineTo(px + 6, yy); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(px + pw, yy); ctx.lineTo(px + pw - 6, yy); ctx.stroke();
+      ctx.fillText(String(Number(yv.toPrecision(5))).replace("-", "−"), px - 8, yy);
+    }
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    for (const xv of xTicks) {
+      const xx = mapX(xv);
+      if (xx < px - 1 || xx > px + pw + 1) continue;
+      ctx.beginPath(); ctx.moveTo(xx, py + ph); ctx.lineTo(xx, py + ph - 6); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(xx, py); ctx.lineTo(xx, py + 6); ctx.stroke();
+      ctx.fillText(fmtTimeTick(xv, xMax - xMin), xx, py + ph + 7);
+    }
+    ctx.fillStyle = muted;
+    ctx.font = '17px "Times New Roman","Microsoft YaHei UI","SimSun",sans-serif';
+    ctx.fillText("时间 (s)", px + pw / 2, py + ph + 28);
+  });
+
+  return canvas;
+}
+
+async function reloadOverviewZoom(tMin, tMax) {
+  if (!ovState.dir) return;
+  const seq = ++ovReqSeq;
+  const targetDir = ovState.dir;
+  const nextZoom = (tMin != null && tMax != null) ? [tMin, tMax] : null;
+  setOvStatus(nextZoom
+    ? `正在按原采样率读取 [${tMin.toFixed(4)}, ${tMax.toFixed(4)}] s 高清切片…`
+    : "正在复位全程波形…");
+  try {
+    const ov = await invoke("load_run_overview", { dir: targetDir, tMin, tMax });
+    if (seq !== ovReqSeq || !$("overviewDialog").open) return;
+    ovState.dir = targetDir;
+    ovState.zoom = nextZoom;
+    ovState.data = ov;
+    const warnTxt = ov.warnings?.length ? ` · 提示：${ov.warnings.join("；")}` : "";
+    setOvStatus((nextZoom
+      ? `高清局部放大：[${tMin.toFixed(4)}, ${tMax.toFixed(4)}] s（双击或点「复位全程」返回）`
+      : "") + warnTxt);
+    renderOverviewGrid();
+  } catch (e) {
+    if (seq !== ovReqSeq || !$("overviewDialog").open) return;
+    setOvStatus(String(e), true);
+  }
+}
+
+async function openRunOverview(dir, { autoExportPng = false } = {}) {
+  if (!dir || running || saving || pending) return;
+  const dlg = $("overviewDialog");
+  const seq = ++ovReqSeq;
+  clearTimeout(ovZoomTimer);
+  ovState.zoom = null;
+  show("ovTitle", `实验录波总览 · ${dir.split(/[\\/]/).filter(Boolean).pop() || dir}`);
+  $("ovBadges").replaceChildren();
+  destroyOverviewPlots();
+  $("ovGrid").replaceChildren();
+  setOvStatus("正在解析实验录波文件（首次读取旧版 -v7.3 .mat 需无窗口解包几秒）…");
+  if (!dlg.open) dlg.showModal();
+  try {
+    const ov = await invoke("load_run_overview", { dir, tMin: null, tMax: null });
+    if (seq !== ovReqSeq || !dlg.open) return;
+    ovState.dir = dir;
+    ovState.zoom = null;
+    ovState.data = ov;
+    show("ovTitle", `实验录波总览 · ${ov.name}`);
+    const badges = $("ovBadges");
+    badges.replaceChildren();
+    for (const s of (ov.sources || [])) {
+      const cls = s.id === "DYN" ? "ov-badge dyn" : s.id === "RTM" ? "ov-badge rtm" : "ov-badge";
+      make("span", badges, s.label, cls);
+    }
+    const warnTxt = ov.warnings?.length ? `提示：${ov.warnings.join("；")}` : "";
+    setOvStatus(warnTxt);
+    renderOverviewGrid();
+    if (autoExportPng) {
+      try {
+        const canvas = renderPublicationOverviewCanvas(ov, "light");
+        const pngData = canvas.toDataURL("image/png");
+        const outPath = dir.replace(/[\\/]+$/, "") + "\\overview.png";
+        await invoke("save_overview_png", { path: outPath, pngBase64: pngData });
+        if (seq === ovReqSeq && dlg.open) {
+          setOvStatus(`✓ 已自动生成高清白底论文风总览图：${outPath}${warnTxt ? " · " + warnTxt : ""}`);
+        }
+        log(`已自动生成录波总览图：${outPath}`);
+      } catch (pe) {
+        log("自动导出 overview.png 提示 · " + pe, true);
+      }
+    }
+  } catch (e) {
+    if (seq !== ovReqSeq || !dlg.open) return;
+    setOvStatus(String(e), true);
+    log("打开录波总览失败 · " + e, true);
+  }
+}
+
+async function browseAndOpenOverview() {
+  const picked = await T.dialog.open({
+    directory: true,
+    multiple: false,
+    defaultPath: last || (modelDirOf(path) ? `${modelDirOf(path)}\\file_scopes` : undefined)
+  });
+  if (picked) await openRunOverview(picked, { autoExportPng: false });
+}
+
+on("btnOvWhite", () => { ovState.mode = "light"; renderOverviewGrid(); });
+on("btnOvDark", () => { ovState.mode = "dark"; renderOverviewGrid(); });
+on("btnOvReset", () => reloadOverviewZoom(null, null));
+on("btnOvBrowse", browseAndOpenOverview);
+on("btnOvOpenDir", async () => { if (ovState.dir) await invoke("open_folder", { path: ovState.dir }); });
+on("btnOvExportPng", async () => {
+  if (!ovState.data) return;
+  const suffix = ovState.mode === "light" ? "overview_white" : "overview_dark";
+  const dest = await T.dialog.save({
+    defaultPath: `${ovState.data.name || "run"}_${suffix}.png`,
+    filters: [{ name: "PNG 高清图片", extensions: ["png"] }]
+  });
+  if (!dest) return;
+  const canvas = renderPublicationOverviewCanvas(ovState.data, ovState.mode);
+  const saved = await invoke("save_overview_png", { path: dest, pngBase64: canvas.toDataURL("image/png") });
+  setOvStatus(`✓ 已另存高清 PNG：${saved}`);
+  log(`已导出高清总览图：${saved}`);
+});
+$("overviewDialog").addEventListener("close", destroyOverviewPlots);
 on("menuSaveFollow", () => {
   $("saveDirMenu").hidden = true;
   customSaveDir = "";
@@ -2314,19 +2864,21 @@ on("retry", async () => { await request("retry_export"); log("已重新导出 Fi
 // ========== 外设设置（含左侧行内 DYN-200 串口快捷切换） ==========
 options("baud", [9600, 14400, 19200, 38400, 57600, 115200], 19200);
 options("mode", [[3, t("opt.mode3")], [0, t("opt.mode0")]], 3);
-options("td", [0, 1, 2, 3, 4], 2); options("sd", [0, 1, 2, 3], 1);
+options("td", [0, 1, 2, 3, 4], 2);
 for (let i = 1; i <= 4; i++) options("ch" + i, [[100, "100 mV/A"], [10, "10 mV/A"]], scopeGains[i] || 100);
-function updateTrigHint() {
-  const en = [1, 2, 3, 4].filter(i => $("en" + i).checked);
-  const idle = [1, 2, 3, 4].find(i => !en.includes(i));
-  show("trigHint", en.length >= 1 && en.length <= 3 && idle ? t("trig.hint", { chs: en.join("/"), idle }) : t("trig.err"));
-}
-for (let i = 1; i <= 4; i++) $("en" + i).onchange = updateTrigHint;
 function currentMeterCfg() {
-  return Object.fromEntries(["baud", "mode", "td", "sd"].map(k => [k, +$(k).value]));
+  return Object.fromEntries(["baud", "mode", "td"].map(k => [k, +$(k).value]));
 }
-async function connectDynPort(nextPort, silent = false) {
-  await request("meter", { port: nextPort, cfg: currentMeterCfg() });
+let meterCfg = currentMeterCfg();
+async function connectDynPort(nextPort, silent = false, cfg = meterCfg) {
+  try {
+    await request("meter", { port: nextPort, cfg });
+  } catch (e) {
+    port = "";
+    dynLive = false;
+    sync();
+    throw e;
+  }
   port = nextPort;
   dynLive = false;
   if ($("inlinePort") && port) $("inlinePort").value = port;
@@ -2342,18 +2894,28 @@ async function connectDynPort(nextPort, silent = false) {
     }, 1500);
   }
 }
-async function fillPorts() {
-  const avail = await invoke("ports").catch(() => []);
-  const prevInline = $("inlinePort")?.value || port;
-  options("port", [["", t("opt.portOff")], ...avail], port);
-  const inlineList = avail.length ? avail : [["", lang === "en" ? "No COM" : "无串口"]];
-  options("inlinePort", inlineList, port || prevInline || (avail[0] || ""));
+let portScan = 0;
+async function fillPorts(announce = false) {
+  const scan = ++portScan;
+  const icons = document.querySelectorAll("#btnRefreshPortInline .ico-refresh, #refreshPorts .ico-refresh");
+  if (announce) icons.forEach(el => el.classList.add("spin"));
+  try {
+    const avail = await invoke("ports");
+    if (scan !== portScan) return;
+    const picked = $("dynDialog").open ? $("port").value : port;
+    const list = port && !avail.includes(port) ? [port, ...avail] : avail;
+    options("port", [["", t("opt.portOff")], ...list], picked);
+    options("inlinePort", list.length ? list : [["", t("dynDlg.empty")]], port || $("inlinePort").value);
+    if (announce) log(t("dynDlg.refreshed", { ports: avail.join(", ") || t("dynDlg.empty") }));
+  } catch (e) {
+    log(t("dynDlg.failed") + " · " + e, true);
+  } finally {
+    if (announce) setTimeout(() => icons.forEach(el => el.classList.remove("spin")), 550);
+  }
 }
-on("refreshPorts", fillPorts);
-if ($("inlinePort")) {
-  $("inlinePort").onmousedown = () => { if (!port && !running && !saving && !pending) fillPorts(); };
-  $("inlinePort").onfocus = () => { if (!port && !running && !saving && !pending) fillPorts(); };
-}
+on("refreshPorts", () => fillPorts(true));
+on("btnRefreshPortInline", () => fillPorts(true));
+$("inlinePort").onmousedown = () => { if (!port && !running && !saving && !pending) fillPorts(); };
 on("btnConnDyn", () => work(async () => {
   try {
     if (port) {
@@ -2378,43 +2940,215 @@ on("btnConnRtm", () => work(async () => {
     } else {
       show("btnConnRtm", lang === "en" ? "Connecting…" : "连接中…");
       log(`正在检测 RTM2054 示波器 (${scopeAddr}) …`);
-      const r = await request("probe_scope", { addr: scopeAddr });
+      await stopZero();
+      const idn = await testScope(scopeAddr);
       rtmConnected = true;
       sync();
-      log(`RTM2054 示波器已连接 (${scopeAddr})${r?.idn ? ` · ${r.idn}` : ""}`);
+      log(t("rtmDlg.tested", { idn }));
     }
   } catch (e) {
     log(String(e), true);
     if (!$("action")?.open) await confirmAction("RTM2054 示波器连接失败", String(e), "知道了");
   }
 }));
-const openDevices = async () => {
-  await fillPorts(); $("scopeAddr").value = scopeAddr;
-  for (let i = 1; i <= 4; i++) { $("en" + i).checked = scopeChannels.includes(i); $("ch" + i).value = String(scopeGains[i] || 100); }
-  updateTrigHint();
-  if ($("dynDlgLed")) $("dynDlgLed").className = "led" + (port ? " on" : "");
-  show("dynDlgState", port ? `已连接 ${port}` : "未连接串口");
-  $("device").showModal();
-};
-for (const id of ["lblDyn", "lblRtm", "btnCfgRtm"]) {
-  if ($(id)) $(id).onclick = safe(async () => {
-    if (running || saving || pending) return;
-    await openDevices();
-  });
+async function openDynDialog() {
+  $("settingsMenu").hidden = true;
+  if (running || saving || pending) return;
+  await fillPorts();
+  if (running || saving || pending) return;
+  for (const [key, val] of Object.entries(meterCfg)) $(key).value = String(val);
+  $("port").value = port || $("inlinePort").value;
+  sync();
+  $("dynDialog").showModal();
 }
-on("apply", async () => {
-  const en = [1, 2, 3, 4].filter(i => $("en" + i).checked);
-  if (en.length < 1 || en.length > 3) throw Error("示波器须启用 1–3 个通道");
-  const nextPort = $("port").value;
-  await connectDynPort(nextPort, true);
-  const nextAddr = $("scopeAddr").value.trim() || "192.168.8.2:5025";
-  if (nextAddr !== scopeAddr) rtmConnected = false;
-  scopeAddr = localStorage.scopeAddr = nextAddr;
-  scopeChannels = en; localStorage.scopeChannels = JSON.stringify(scopeChannels);
+on("lblDyn", openDynDialog);
+on("menuDynCfg", openDynDialog);
+on("applyDyn", () => work(async () => {
+  const cfg = currentMeterCfg();
+  const next = $("port").value;
+  if (next !== port || (port && JSON.stringify(cfg) !== JSON.stringify(meterCfg))) {
+    await connectDynPort(next, true, cfg);
+  }
+  meterCfg = cfg;
+  $("dynDialog").close();
+  log(t("dynDlg.applied"));
+}));
+
+const selectedChannels = () => [1, 2, 3, 4].filter(i => $("en" + i).checked);
+const dialogAddress = () => $("scopeAddr").value.trim() || "192.168.8.2:5025";
+const validChannels = list => list.length >= 1 && list.length <= 3;
+const formatMa = ma => Number.isFinite(ma) ? (ma >= 0 ? "+" : "") + ma.toFixed(1) + " mA" : "—";
+const zeroSummary = list => list.map(([ch, ma]) => "CH" + ch + " " + formatMa(ma)).join(" / ");
+const clipSummary = list => list.map(([ch, ratio]) => "CH" + ch + " " + (ratio * 100).toFixed(4) + "%").join(" / ");
+let lastZeros = [], lastClips = [], scopeStage = null;
+let testedAddr = "", zeroWanted = false, zeroActive = false;
+let zeroGeneration = 0, zeroQueue = Promise.resolve();
+
+function renderStage(stage, announce = true) {
+  scopeStage = stage;
+  const bar = $("rtmStagePill");
+  bar.hidden = !stage;
+  if (!stage) return;
+  if (stage.stage === "arming") { lastZeros = []; lastClips = []; }
+  if (stage.zeros) lastZeros = stage.zeros;
+  if (stage.clips) lastClips = stage.clips;
+  const warn = stage.warn || stage.stage === "clip_warn" || stage.stage === "error";
+  const vars = {
+    zeros: zeroSummary(lastZeros),
+    clips: clipSummary(lastClips.filter(([, ratio]) => ratio > 1e-5)),
+    ch: stage.text?.match(/CH[1-4]/)?.[0] || ""
+  };
+  let text = stage.text;
+  if (lang === "en" || !text) {
+    text = t("scope." + stage.stage, vars);
+    if (stage.stage === "armed" && warn) text += " · " + t("scope.drift");
+  }
+  bar.textContent = text;
+  bar.classList.toggle("is-warn", !!warn);
+  if (announce) log(text, !!warn);
+}
+function rtmStatus(text = "", err = false) {
+  show("rtmStatus", text);
+  $("rtmStatus").hidden = !text;
+  $("rtmStatus").classList.toggle("err", err);
+}
+function renderZero(readings = []) {
+  const box = $("rtmZeroReadouts");
+  box.replaceChildren();
+  const channels = selectedChannels();
+  for (const ch of channels) {
+    const ma = readings.find(r => r.ch === ch)?.ma;
+    const level = !Number.isFinite(ma) ? "" : Math.abs(ma) > 200 ? " bad" : Math.abs(ma) > 50 ? " warn" : " ok";
+    const chip = make("div", box, null, "zero-chip" + level);
+    make("span", chip, "CH" + ch);
+    make("strong", chip, formatMa(ma));
+  }
+  syncScopeControls();
+}
+function syncScopeControls() {
+  const busy = running || saving || pending;
+  const valid = validChannels(selectedChannels());
+  for (let i = 1; i <= 4; i++) $("en" + i).disabled = $("ch" + i).disabled = busy;
+  const button = $("btnScopeZeroLive");
+  button.textContent = t(zeroWanted ? "rtmDlg.stop" : "rtmDlg.start");
+  button.classList.toggle("btn-stop", zeroWanted);
+  button.classList.toggle("btn-start", !zeroWanted);
+  button.disabled = busy || (!zeroWanted && !valid);
+  $("scopeAddr").disabled = busy || zeroWanted;
+  $("applyRtm").disabled = busy || !valid;
+  $("btnTestRtmDlg").disabled = busy;
+}
+function updateTrigHint() {
+  const en = selectedChannels();
+  const idle = [1, 2, 3, 4].find(i => !en.includes(i));
+  show("trigHint", validChannels(en) ? t("trig.hint", { chs: en.join("/"), idle }) : t("trig.err"));
+  $("trigHint").classList.toggle("invalid", !validChannels(en));
+}
+function openRtmDialog() {
+  $("settingsMenu").hidden = true;
+  if (running || saving || pending) return;
+  testedAddr = "";
+  $("scopeAddr").value = scopeAddr;
+  for (let i = 1; i <= 4; i++) {
+    $("en" + i).checked = scopeChannels.includes(i);
+    $("ch" + i).value = String(scopeGains[i] || 100);
+  }
+  show("rtmZeroHint", [
+    lastZeros.length ? t("rtmDlg.previous", { zeros: zeroSummary(lastZeros) }) : "",
+    lastClips.length ? t("rtmDlg.clip", { clips: clipSummary(lastClips) }) : ""
+  ].filter(Boolean).join("\n"));
+  rtmStatus();
+  updateTrigHint();
+  renderZero();
+  $("rtmDialog").showModal();
+}
+for (const id of ["btnCfgRtm", "lblRtm", "menuRtmCfg"]) on(id, openRtmDialog);
+
+function zeroError(error) {
+  zeroWanted = zeroActive = false;
+  const text = t("rtmDlg.failed") + " · " + error;
+  log(text, true);
+  rtmStatus(text, true);
+  renderZero();
+}
+
+// Serialize restarts and close so a delayed start cannot outlive the dialog.
+function changeZero(wanted) {
+  const generation = ++zeroGeneration;
+  zeroWanted = wanted;
+  zeroActive = false;
+  const channels = selectedChannels();
+  const start = wanted && validChannels(channels);
+  const config = { addr: dialogAddress(), scope_channels: channels, gain: channels.map(ch => +$("ch" + ch).value) };
+  renderZero();
+  if (wanted) rtmStatus(start ? t("rtmDlg.starting") : t("trig.err"), !start);
+  zeroQueue = zeroQueue.then(async () => {
+    if (generation !== zeroGeneration) return;
+    if (start) await request("scope_zero_start", config);
+    else await request("scope_zero_stop");
+    if (generation !== zeroGeneration) return;
+    zeroActive = start;
+    if (start || !wanted) {
+      const msg = t(start ? "rtmDlg.active" : "rtmDlg.ended");
+      rtmStatus(msg);
+      log(msg);
+    }
+  }).catch(e => {
+    if (generation === zeroGeneration) zeroError(e);
+  });
+  return zeroQueue;
+}
+function stopZero() {
+  return zeroWanted ? changeZero(false) : zeroQueue;
+}
+on("btnScopeZeroLive", () => changeZero(!zeroWanted));
+$("rtmDialog").addEventListener("close", stopZero);
+$("scopeAddr").oninput = () => { testedAddr = ""; rtmStatus(); };
+for (let i = 1; i <= 4; i++) {
+  $("en" + i).onchange = $("ch" + i).onchange = () => {
+    updateTrigHint();
+    if (zeroWanted) changeZero(true);
+    else renderZero();
+  };
+}
+async function testScope(addr) {
+  const { idn } = await request("probe_scope", { addr });
+  if (!idn?.includes("RTM2054")) throw Error(t("rtmDlg.mismatch") + " · " + idn);
+  return idn;
+}
+on("btnTestRtmDlg", () => work(async () => {
+  await stopZero();
+  const addr = dialogAddress();
+  testedAddr = "";
+  rtmStatus(t("rtmDlg.testing"));
+  try {
+    const idn = await testScope(addr);
+    if (!$("rtmDialog").open) return;
+    testedAddr = addr;
+    const msg = t("rtmDlg.tested", { idn });
+    log(msg);
+    rtmStatus(msg);
+  } catch (e) {
+    if (addr === scopeAddr) rtmConnected = false;
+    rtmStatus(String(e), true);
+    log(String(e), true);
+  }
+}));
+on("applyRtm", () => work(async () => {
+  const channels = selectedChannels();
+  if (!validChannels(channels)) throw Error(t("trig.err"));
+  await stopZero();
+  if (!$("rtmDialog").open) return;
+  const addr = dialogAddress();
+  rtmConnected = addr === testedAddr || (addr === scopeAddr && rtmConnected);
+  scopeAddr = localStorage.scopeAddr = addr;
+  scopeChannels = channels;
+  localStorage.scopeChannels = JSON.stringify(channels);
   for (let i = 1; i <= 4; i++) scopeGains[i] = +$("ch" + i).value;
   localStorage.scopeGains = JSON.stringify(scopeGains);
-  $("device").close(); sync(); log("外设采集配置已应用");
-});
+  $("rtmDialog").close();
+  log(t("rtmDlg.applied"));
+}));
 
 // ========== 设置菜单与语言切换 ==========
 function applyLang(next, announce = false) {
@@ -2441,6 +3175,7 @@ function applyLang(next, announce = false) {
     renderTree(); renderTable(); renderDashboard(true);
   }
   updateTrigHint(); sync();
+  if (scopeStage) renderStage(scopeStage, false);
   if (announce) log(t("log.langSwitched"));
 }
 
@@ -2463,7 +3198,7 @@ on("menuResetLayout", () => {
   persist(); renderDashboard(false);
   log(t("log.layoutReset"));
 });
-on("menuDaq", async () => { $("settingsMenu").hidden = true; await openDevices(); });
+
 on("menuHelp", () => { $("settingsMenu").hidden = true; $("helpDialog").showModal(); });
 on("menuCheckUpd", async () => {
   $("settingsMenu").hidden = true;
@@ -2485,10 +3220,12 @@ on("btnAboutCheckUpd", async () => {
 // ========== 防呆状态同步 ==========
 function sync() {
   const busy = running || saving || pending;
-  for (const k of ["open", "install", "retry", "menuDaq", "btnSaveDir", "btnSaveDirMore", "btnAboutCheckUpd", "chkSaveSg", "chkSaveDyn", "chkSaveScope", "reset", "btnCfgRtm"]) {
+  for (const k of ["open", "install", "retry", "menuDynCfg", "menuRtmCfg", "btnOverview", "btnSaveDir", "btnSaveDirMore", "btnAboutCheckUpd", "chkSaveSg", "chkSaveDyn", "chkSaveScope", "reset", "btnCfgRtm"]) {
     if ($(k)) $(k).disabled = busy;
   }
-  if ($("inlinePort")) $("inlinePort").disabled = busy || !!port;
+  $("inlinePort").disabled = $("btnRefreshPortInline").disabled = busy || !!port;
+  $("applyDyn").disabled = $("refreshPorts").disabled = busy;
+  if ($("rtmDialog").open) syncScopeControls();
   $("connect").disabled = busy;
   $("connect").classList.toggle("is-conn", connected);
   show("connectLabel", connected ? t("btn.disconnect") : t("btn.connect"));
@@ -2520,6 +3257,12 @@ function sync() {
   show("sbModel", model.name);
   $("ledTarget").className = "led" + (connected ? " on" : "");
   $("ledDyn").className = "led" + (port ? (dynLive ? " on" : " warn") : "");
+  $("dynDlgLed").className = $("ledDyn").className;
+  show("dynDlgState", t(!port ? "dynDlg.off" : dynLive ? "dynDlg.locked" : "dynDlg.open", { port }));
+  if (!dynLive) {
+    show("dynDlgTq", "—");
+    if (!port && !running) show("hudTorque", "—");
+  }
   $("ledRtm").className = "led" + (rtmConnected ? " on" : "");
 }
 
@@ -2616,19 +3359,22 @@ async function init() {
   }));
 
   await T.event.listen("info", ({ payload }) => log(String(payload), false));
+  await T.event.listen("scope_stage", ({ payload }) => renderStage(payload));
+  await T.event.listen("scope_zero_live", ({ payload }) => {
+    if (!zeroActive || !$("rtmDialog").open) return;
+    if (!payload.active) zeroError(payload.error);
+    else renderZero(payload.readings);
+  });
   await T.event.listen("meter_lost", async () => {
     port = "";
     dynLive = false;
     show("hudTorque", "—");
-    show("hudPower", "—");
-    if ($("dynDlgLed")) $("dynDlgLed").className = "led";
-    show("dynDlgState", "串口已断开");
     sync();
     await fillPorts();
   });
 
   await T.event.listen("meter_live", ({ payload: m }) => {
-    if (!m?.valid) return;
+    if (!m?.valid || !port) return;
     const wasLive = dynLive;
     dynLive = true;
     if (!wasLive) {
@@ -2637,13 +3383,8 @@ async function init() {
     }
     if (!running) {
       show("hudTorque", Number.isFinite(m.torque) ? m.torque.toFixed(2) : "—");
-      show("hudPower", Number.isFinite(m.power) ? m.power.toFixed(1) : "—");
     }
-    if ($("dynDlgLed")) $("dynDlgLed").className = "led on";
-    show("dynDlgState", port ? `已锁定 ${port}` : "已锁定");
     show("dynDlgTq", Number.isFinite(m.torque) ? m.torque.toFixed(2) : "—");
-    show("dynDlgRpm", Number.isFinite(m.shaft) ? m.shaft.toFixed(1) : "—");
-    show("dynDlgPwr", Number.isFinite(m.power) ? m.power.toFixed(1) : "—");
   });
 
   await T.event.listen("samples", ({ payload: batch }) => {
@@ -2678,12 +3419,18 @@ async function init() {
     } else {
       setPhase(r.errors.length ? "Partial" : "Saved");
       $("confirmStop").close(); $("retry").hidden = !r.errors.length;
+      if (r.dir) last = r.dir;
       log((r.errors.length ? r.errors.join(" · ") : "批次已归档") + " · " + r.dir, !!r.errors.length);
+      if (r.dir) {
+        setTimeout(() => safe(openRunOverview)(r.dir, { autoExportPng: true }), 120);
+      }
     }
   });
 
   const state = await invoke("ready");
-  if (state.preview_model) {
+  if (state.preview_overview) {
+    await openRunOverview(state.preview_overview, { autoExportPng: false });
+  } else if (state.preview_model) {
     await openModelPath(state.preview_model);
   } else {
     let opened = false;

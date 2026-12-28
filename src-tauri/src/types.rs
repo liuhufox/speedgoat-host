@@ -10,8 +10,6 @@ pub struct Point {
     #[serde(default)]
     pub meter_valid: bool,
     pub torque: f64,
-    pub power: f64,
-    pub shaft: f64,
     pub extra: Vec<Option<f64>>,
     pub qpc_s: Option<f64>,
     #[serde(default)]

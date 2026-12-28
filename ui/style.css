@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Speedgoat 上位机 v0.6.16 · 无边框监控分屏式真机半实物台架工作台
+   Speedgoat 上位机 v0.6.17 · 无边框监控分屏式真机半实物台架工作台
    ========================================================================== */
 :root,[data-theme="dark"]{
   color-scheme:dark;
@@ -233,7 +233,7 @@ button.red{background:var(--red);border-color:var(--red);color:#fff;font-weight:
   border-bottom:1px solid var(--edge-soft);font-size:12px;font-weight:600;
 }
 .plat-list{padding:7px 10px;display:flex;flex-direction:column;gap:6px}
-.plat-row{display:flex;align-items:center;gap:6px;font-size:11.5px;min-height:22px}
+.plat-row{display:flex;align-items:center;gap:5px;font-size:11.5px;min-height:22px}
 .plat-row.plat-click{cursor:pointer;border-radius:5px;padding:1px 3px;margin:0 -3px}
 .plat-row.plat-click:hover{background:var(--hover)}
 .dyn-live-bar{
@@ -250,7 +250,12 @@ button.red{background:var(--red);border-color:var(--red);color:#fff;font-weight:
 .plat-conn-btn.is-conn:hover:enabled{background:var(--red-bg);border-color:var(--red);color:var(--red)}
 .plat-row small{color:var(--low);font:11px Consolas,"Microsoft YaHei UI",monospace;white-space:nowrap}
 .inline-port-wrap{display:inline-flex;align-items:center;gap:3px;flex-shrink:0}
-.inline-port-sel{height:22px;padding:0 4px;font:11px Consolas,"Microsoft YaHei UI",monospace;max-width:64px;border-radius:5px;flex-shrink:0}
+.inline-port-sel{height:22px;padding:0 4px;font:11px Consolas,"Microsoft YaHei UI",monospace;max-width:58px;border-radius:5px;flex-shrink:0}
+.ico-refresh{display:block;width:14px;height:14px}
+#btnRefreshPortInline .ico-refresh.spin,#refreshPorts .ico-refresh.spin{animation:port-refresh .55s linear infinite}
+@keyframes port-refresh{to{transform:rotate(360deg)}}
+.rtm-stage-bar{border-left:3px solid var(--accent);border-radius:4px;background:var(--accent-bg);color:var(--text);font-size:11px;line-height:1.5;padding:5px 7px;overflow-wrap:anywhere}
+.rtm-stage-bar.is-warn{color:var(--orange);background:var(--orange-bg);border-color:var(--orange);font-weight:600}
 .xs-icon-btn{width:22px;height:22px;padding:0;border-radius:5px;display:grid;place-items:center;font-size:12px;color:var(--low);background:var(--input)}
 .xs-icon-btn:hover:enabled{color:var(--text);background:var(--hover)}
 
@@ -378,7 +383,10 @@ button.red{background:var(--red);border-color:var(--red);color:#fff;font-weight:
 }
 .w-legend button:hover{background:var(--hover);border-color:var(--edge)}
 .w-legend button.off{opacity:.32;text-decoration:line-through}
-.w-legend i{width:8px;height:3px;border-radius:2px;display:inline-block}
+.w-legend i{width:15px;height:0;border-top:2.2px solid currentColor;border-radius:1px;display:inline-block;flex:0 0 15px}
+.w-legend i.is-dash{border-top-style:dashed}
+.plot-hover-tip .pht-row i{width:13px;height:0;border-top:2.2px solid currentColor;display:inline-block;flex:0 0 13px}
+.plot-hover-tip .pht-row i.is-dash{border-top-style:dashed}
 .trace-rm{margin-left:2px;color:var(--low);font-weight:700;padding:0 2px}
 .trace-rm:hover{color:var(--red)}
 
@@ -548,6 +556,21 @@ dialog dd{margin:0;font-weight:600}
 .dlg-grid.three{grid-template-columns:repeat(3,1fr)}
 .dlg-grid label{display:flex;flex-direction:column;gap:4px;font-size:11.5px;color:var(--low)}
 .subhead{display:flex;align-items:center;justify-content:space-between;margin:10px 0 8px}
+.device-head,.rtm-zero-head,#refreshPorts{display:flex;align-items:center;gap:7px;justify-content:space-between}
+.device-head{padding-right:30px;margin-bottom:14px}
+.device-head h2,#rtmDialog h2{margin:0}
+#trigHint{display:block;color:var(--low);margin:4px 0 12px}
+#trigHint.invalid,#rtmStatus.err{color:var(--red)}
+.scope-addr-row{grid-template-columns:1fr auto;align-items:end}
+#rtmStatus{margin:-3px 0 10px;color:var(--green);font-size:11.5px;overflow-wrap:anywhere}
+.rtm-zero-card{padding:12px;border:1px solid var(--edge-hi);border-radius:9px;background:var(--card)}
+.rtm-zero-card p{margin:0}
+.rtm-zero-chips{display:flex;gap:8px;margin:11px 0;min-height:28px}
+.zero-chip{display:flex;align-items:center;justify-content:center;gap:8px;flex:1;max-width:170px;padding:5px 7px;border-radius:16px;background:var(--input);color:var(--low);font:600 12px Consolas,monospace}
+.zero-chip.ok{background:var(--green-bg);color:var(--green)}
+.zero-chip.warn{background:var(--orange-bg);color:var(--orange)}
+.zero-chip.bad{background:var(--red-bg);color:var(--red)}
+#rtmZeroHint:not(:empty){margin-top:9px;padding-top:8px;border-top:1px solid var(--edge-hi);color:var(--text)}
 .ch-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:8px}
 .ch-cell{display:flex;flex-direction:column;gap:4px;padding:6px;border:1px solid var(--edge);border-radius:7px;background:var(--card)}
 .agree{display:flex;align-items:center;gap:7px;font-size:12px;margin-bottom:12px;cursor:pointer}
@@ -571,3 +594,62 @@ progress{width:100%;height:8px}
   background:var(--surface);color:var(--text);border:1px solid var(--edge-hi);
   box-shadow:var(--shadow-lg);white-space:pre-line;word-break:break-word;
 }
+
+/* ========== CC 级实验录波总览弹窗 ========== */
+dialog.overview-dialog{
+  max-width:min(1380px,96vw);width:96vw;height:90vh;max-height:92vh;
+  padding:12px 14px;display:flex;flex-direction:column;gap:8px;overflow:hidden;
+}
+dialog.overview-dialog:not([open]){display:none}
+.ov-head{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding-bottom:8px;border-bottom:1px solid var(--edge);flex:0 0 auto;flex-wrap:wrap;
+}
+.ov-title-wrap{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.ov-title-wrap h2{margin:0;font-size:14px;white-space:nowrap}
+.ov-badges{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.ov-badge{
+  font:600 10.5px Consolas,"Microsoft YaHei UI",monospace;padding:1px 7px;border-radius:99px;
+  background:var(--accent-bg);border:1px solid var(--accent);color:var(--accent-hi);
+}
+.ov-badge.dyn{background:var(--orange-bg);border-color:var(--orange);color:var(--orange)}
+.ov-badge.rtm{background:var(--green-bg);border-color:var(--green);color:var(--green)}
+.ov-ctrls{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.ov-close-btn{position:static!important;width:26px;height:26px;border-radius:6px;display:grid;place-items:center}
+.ov-status{
+  padding:5px 10px;border-radius:6px;background:var(--accent-bg);color:var(--accent-hi);
+  font-size:11.5px;flex:0 0 auto;
+}
+.ov-status.err{background:var(--red-bg);color:var(--red);font-weight:600}
+.ov-grid{
+  flex:1;min-height:0;overflow:auto;display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:6px;border-radius:8px;
+  scrollbar-width:thin;
+}
+.ov-grid.ov-single{grid-template-columns:1fr}
+.ov-grid.ov-paper-white{background:#f8fafc;border:1px solid #cbd5e1;color:#111827}
+.ov-grid.ov-paper-dark{background:#11141a;border:1px solid var(--edge);color:#e8edf5}
+.ov-card{
+  display:flex;flex-direction:column;min-height:215px;border-radius:7px;overflow:hidden;
+}
+.ov-card.ov-span2{grid-column:1 / -1}
+.ov-paper-white .ov-card{background:#ffffff;border:1px solid #cbd5e1;color:#111827}
+.ov-paper-dark .ov-card{background:#1d222c;border:1px solid #2a3140;color:#e8edf5}
+.ov-card-head{
+  display:flex;align-items:center;gap:6px;padding:5px 8px;flex:0 0 auto;flex-wrap:wrap;
+  font-size:11.5px;font-weight:600;
+}
+.ov-paper-white .ov-card-head{background:#f8fafc;border-bottom:1px solid #e2e8f0;color:#111827}
+.ov-paper-dark .ov-card-head{background:#242a37;border-bottom:1px solid #2a3140;color:#e8edf5}
+.ov-tag{font:700 11px "Times New Roman",Consolas,serif;opacity:.85}
+.ov-sub{font:400 10.5px Consolas,"Microsoft YaHei UI",monospace;opacity:.72}
+.ov-leg{margin-left:auto;display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.ov-leg button{
+  border:1px solid transparent;background:transparent;padding:0 4px;height:19px;border-radius:4px;
+  font:10.5px Consolas,"Microsoft YaHei UI",monospace;display:inline-flex;align-items:center;gap:4px;
+  color:inherit;
+}
+.ov-leg button.off{opacity:.3;text-decoration:line-through}
+.ov-leg i{width:14px;height:0;border-top:2.2px solid currentColor;display:inline-block}
+.ov-leg i.is-dash{border-top-style:dashed}
+.ov-plot{flex:1;min-height:175px;position:relative;padding:2px 4px 2px 0}

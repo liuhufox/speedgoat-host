@@ -13,7 +13,7 @@ use std::{
 };
 
 const MATLAB: &str = r"C:\Program Files\Polyspace\R2019a\bin\matlab.exe";
-const DRIVER: [(&str, &str); 5] = [
+const DRIVER: [(&str, &str); 6] = [
     (
         "sg_daemon.m",
         include_str!("../../matlab_driver/sg_daemon.m"),
@@ -33,6 +33,10 @@ const DRIVER: [(&str, &str); 5] = [
     (
         "sg_unpack_irq.m",
         include_str!("../../matlab_driver/sg_unpack_irq.m"),
+    ),
+    (
+        "sg_make_overview_mat.m",
+        include_str!("../../matlab_driver/sg_make_overview_mat.m"),
     ),
 ];
 

@@ -4,6 +4,7 @@ mod dyn200;
 mod engine;
 mod mat_v5;
 mod model;
+mod overview;
 mod rtm;
 mod types;
 
@@ -131,6 +132,10 @@ fn ready(window: tauri::WebviewWindow) -> Res<Value> {
         .windows(2)
         .find(|w| w[0] == "--preview-model")
         .map(|w| w[1].clone());
+    let preview_overview = args
+        .windows(2)
+        .find(|w| w[0] == "--preview-overview")
+        .map(|w| w[1].clone());
     if smoke {
         let app = window.app_handle().clone();
         std::thread::spawn(move || {
@@ -140,7 +145,52 @@ fn ready(window: tauri::WebviewWindow) -> Res<Value> {
     } else {
         window.show().map_err(|e| e.to_string())?
     }
-    Ok(json!({"smoke": smoke, "preview_model": preview_model}))
+    Ok(json!({
+        "smoke": smoke,
+        "preview_model": preview_model,
+        "preview_overview": preview_overview
+    }))
+}
+
+#[tauri::command]
+async fn load_run_overview(
+    dir: String,
+    t_min: Option<f64>,
+    t_max: Option<f64>,
+    host: State<'_, engine::Shared>,
+) -> Res<Value> {
+    let state = host.inner().clone();
+    let dir_path = PathBuf::from(dir.trim());
+    tauri::async_runtime::spawn_blocking(move || {
+        overview::load_overview(&dir_path, t_min, t_max, 1800, |d_in, out_mat| {
+            let mut guard = state.lock().map_err(|_| "状态锁不可用".to_string())?;
+            guard.build_overview_cache(d_in, out_mat)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn save_overview_png(path: String, png_base64: String) -> Res<String> {
+    let target = PathBuf::from(path.trim());
+    if path.trim().is_empty() {
+        return Err("PNG 输出路径为空".into());
+    }
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("无法创建输出目录：{e}"))?;
+    }
+    let bytes = overview::decode_base64(&png_base64)?;
+    if bytes.len() < 8 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+        return Err("无效的 PNG 图像数据".into());
+    }
+    let tmp = target.with_extension("png.tmp");
+    std::fs::write(&tmp, &bytes).map_err(|e| format!("写入 PNG 失败：{e}"))?;
+    std::fs::rename(&tmp, &target).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("保存 PNG 失败：{e}")
+    })?;
+    Ok(target.to_string_lossy().to_string())
 }
 
 #[tauri::command]
@@ -185,6 +235,8 @@ fn main() {
             set_window_theme,
             win_action,
             open_folder,
+            load_run_overview,
+            save_overview_png,
             control,
             ready,
             trace

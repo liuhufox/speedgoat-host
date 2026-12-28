@@ -202,7 +202,6 @@ pub struct Config {
     pub baud: u32,
     pub mode: u8,
     pub td: u8,
-    pub sd: u8,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -210,7 +209,6 @@ impl Default for Config {
             baud: 19200,
             mode: 3,
             td: 2,
-            sd: 1,
         }
     }
 }
@@ -219,7 +217,6 @@ impl Config {
         if !matches!(self.baud, 9600 | 14400 | 19200 | 38400 | 57600 | 115200)
             || !matches!(self.mode, 3 | 0)
             || self.td > 4
-            || self.sd > 3
         {
             Err("DYN-200 配置无效".into())
         } else {
@@ -334,8 +331,6 @@ pub fn crc(data: &[u8]) -> u16 {
 pub struct Sample {
     pub t: f64,
     pub torque: f64,
-    pub rpm: f64,
-    pub power: f64,
     raw: Vec<u8>,
 }
 pub struct Decoder {
@@ -373,30 +368,15 @@ impl Decoder {
             }
             self.locked = true;
             let x: Vec<_> = self.buf.drain(..n).collect();
-            let (a, b) = if n == 8 {
-                (
-                    i32::from_be_bytes([x[0], x[1], x[2], 0]) >> 8,
-                    u32::from_be_bytes([0, x[3], x[4], x[5]]) as i32,
-                )
+            // CRC covers the complete payload, including the unused speed bytes.
+            let a = if n == 8 {
+                i32::from_be_bytes([x[0], x[1], x[2], 0]) >> 8
             } else {
-                // Mode 0 (6 bytes): bytes 0..2 = unsigned torque magnitude; bit 7 of byte 2 = torque sign;
-                // lower 15 bits of bytes 2..4 = unsigned speed magnitude.
-                let mut tq = u16::from_be_bytes([x[0], x[1]]) as i32;
-                if (x[2] & 0x80) != 0 {
-                    tq = -tq;
-                }
-                let sp = (u16::from_be_bytes([x[2], x[3]]) & 0x7fff) as i32;
-                (tq, sp)
+                let magnitude = u16::from_be_bytes([x[0], x[1]]) as i32;
+                if x[2] & 0x80 != 0 { -magnitude } else { magnitude }
             };
             let torque = a as f64 / 10f64.powi(self.cfg.td.into());
-            let rpm = b as f64 / 10f64.powi(self.cfg.sd.into());
-            out.push(Sample {
-                t,
-                torque,
-                rpm,
-                power: torque * rpm * std::f64::consts::TAU / 60.,
-                raw: x,
-            });
+            out.push(Sample { t, torque, raw: x });
         }
         let dt = (n * 10) as f64 / self.cfg.baud as f64;
         for (i, s) in out.iter_mut().rev().enumerate() {
@@ -438,7 +418,7 @@ impl Recorder {
         let mut csv = BufWriter::new(File::create(dir.join(format!("{name}.csv")))?);
         let mut raw = BufWriter::new(File::create(side.join(format!("{name}.raw.bin")))?);
         csv.write_all(
-            "\u{feff}样本序号,Speedgoat估算相对时间_s,扭矩_Nm,转速_rpm,计算功率_W,原始帧_hex\r\n"
+            "\u{feff}样本序号,Speedgoat估算相对时间_s,扭矩_Nm,原始帧_hex\r\n"
                 .as_bytes(),
         )?;
         let mut count = 0;
@@ -447,16 +427,7 @@ impl Recorder {
             .filter(|s| s.t >= start - 2. && s.t <= stop + 0.200001)
         {
             let hex: Vec<String> = s.raw.iter().map(|b| format!("{b:02x}")).collect();
-            writeln!(
-                csv,
-                "{},{:.7},{},{},{:.8},{}\r",
-                count,
-                s.t - start,
-                s.torque,
-                s.rpm,
-                s.power,
-                hex.join(" ")
-            )?;
+            writeln!(csv, "{},{:.7},{},{}\r", count, s.t - start, s.torque, hex.join(" "))?;
             raw.write_all(&s.raw)?;
             count += 1;
         }
@@ -474,7 +445,7 @@ pub fn frame(torque: f64, rpm: f64) -> Vec<u8> {
     b
 }
 #[test]
-fn lock_recover_and_power() {
+fn lock_recover_and_torque_only() {
     assert_eq!(crc(b"123456789"), 0x4b37);
     for mode in [0, 3] {
         let mut d = Decoder::new(Config {
@@ -495,13 +466,15 @@ fn lock_recover_and_power() {
         assert!(d.locked);
         assert_eq!(v.len(), 3);
         assert_eq!(v[0].torque, -1.23);
-        assert_eq!(v[0].rpm, 500.);
-        assert!((v[0].power + 64.4026494).abs() < 1e-5);
+        assert_eq!(v[0].raw, a);
         let mut bad = a.clone();
-        bad[0] ^= 1;
+        bad[a.len() - 3] ^= 1; // Even unused bytes must pass CRC.
         assert!(d.feed(&bad, 2.).is_empty() && !d.locked);
         assert_eq!(d.feed(&a.repeat(3), 3.).len(), 3);
-        assert_eq!(d.losses, 1)
+        assert_eq!(d.losses, 1);
+        bad.truncate(a.len() - 2);
+        bad.extend_from_slice(&crc(&bad).to_le_bytes());
+        assert_eq!(d.feed(&bad, 4.)[0].torque, -1.23);
     }
 }
 #[test]
@@ -521,7 +494,15 @@ fn separate_rounds() {
             assert_eq!(r.save(&path, t - 0.2, &d).unwrap(), 301);
             let n = format!("dyn{i}_扭矩记录");
             let b = fs::read(path.join(format!("{n}.csv"))).unwrap();
-            assert!(b.starts_with(b"\xef\xbb\xbf"));
+            let csv = String::from_utf8(b).unwrap();
+            let mut rows = csv.split_terminator("\r\n");
+            assert_eq!(rows.next().unwrap(), "\u{feff}样本序号,Speedgoat估算相对时间_s,扭矩_Nm,原始帧_hex");
+            let hex = frame(1., 600.).iter().map(|v| format!("{v:02x}")).collect::<Vec<_>>().join(" ");
+            for j in 0..=300 {
+                let ts = (j - 200) as f64 / 100.;
+                assert_eq!(rows.next().unwrap(), format!("{j},{ts:.7},1,{hex}"));
+            }
+            assert!(rows.next().is_none());
             assert_eq!(
                 fs::metadata(path.join(format!("附属文件/{n}.raw.bin")))
                     .unwrap()

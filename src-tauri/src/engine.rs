@@ -1,7 +1,7 @@
 use crate::{
     bridge::Bridge,
     dyn200::{Config, Decoder, Recorder, Sample},
-    rtm::Scope,
+    rtm::{Scope, ScopeZeroLive},
     types::{guard, Point},
     Res,
 };
@@ -12,7 +12,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        mpsc, Arc, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -77,6 +77,48 @@ impl Meter {
             quit,
             worker: Some(handle),
         })
+    }
+}
+
+const ZERO_PERIOD: Duration = Duration::from_millis(350);
+type ZeroReadings = Vec<(usize, Option<f64>)>;
+
+struct ZeroWorker {
+    latest: Arc<Mutex<Option<Res<ZeroReadings>>>>,
+    stop: mpsc::Sender<()>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl ZeroWorker {
+    fn start(mut scope: ScopeZeroLive) -> Self {
+        let latest = Arc::new(Mutex::new(None));
+        let state = latest.clone();
+        let (stop, quit) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            loop {
+                let tick = Instant::now();
+                let result = scope.read_means_ma().map_err(|e| e.to_string());
+                let failed = result.is_err();
+                *state.lock().unwrap() = Some(result);
+                if failed || !matches!(
+                    quit.recv_timeout(ZERO_PERIOD.saturating_sub(tick.elapsed())),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    break;
+                }
+            }
+            scope.stop();
+        });
+        Self { latest, stop, worker: Some(worker) }
+    }
+}
+
+impl Drop for ZeroWorker {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        if let Some(h) = self.worker.take() {
+            let _ = h.join(); // Release :5025 before another probe or capture.
+        }
     }
 }
 
@@ -167,6 +209,9 @@ pub struct Host {
     notice: Option<String>,
     info: Option<String>,
     last_meter_emit: Instant,
+    app: Option<tauri::AppHandle>,
+    zero_live: Option<ZeroWorker>,
+    last_zero_emit: Instant,
 }
 
 impl Host {
@@ -182,10 +227,60 @@ impl Host {
             notice: None,
             info: None,
             last_meter_emit: Instant::now(),
+            app: None,
+            zero_live: None,
+            last_zero_emit: Instant::now(),
         }
     }
 
+    pub fn build_overview_cache(&mut self, dir_in: &std::path::Path, out_file: &std::path::Path) -> Res<()> {
+        if self.busy || self.bridge.is_none() {
+            return Err("后台 MATLAB 守护进程未空闲".into());
+        }
+        self.rpc(
+            "build_overview_cache",
+            json!({
+                "dir_in": dir_in.to_string_lossy(),
+                "out_file": out_file.to_string_lossy()
+            }),
+        )?;
+        Ok(())
+    }
+
+    fn stop_zero_live(&mut self) {
+        self.zero_live = None;
+    }
+
+    fn scope_stage(&self, payload: Value) {
+        if let Some(app) = &self.app {
+            let _ = app.emit("scope_stage", payload);
+        }
+    }
+
+    fn pump_zero(&mut self, app: &tauri::AppHandle) {
+        let Some(worker) = &self.zero_live else { return };
+        if self.last_zero_emit.elapsed() < ZERO_PERIOD {
+            return;
+        }
+        let sample = worker.latest.lock().unwrap().take();
+        let Some(sample) = sample else { return };
+        self.last_zero_emit = Instant::now();
+        let payload = match sample {
+            Ok(values) => {
+                let readings: Vec<_> = values.into_iter()
+                    .map(|(ch, ma)| json!({"ch": ch, "ma": ma})).collect();
+                json!({"active": true, "readings": readings})
+            }
+            Err(error) => {
+                self.stop_zero_live();
+                json!({"active": false, "error": error})
+            }
+        };
+        let _ = app.emit("scope_zero_live", payload);
+    }
+
     pub fn shutdown_all(&mut self) {
+        self.stop_zero_live();
         self.meter = None;
         self.meter_cfg = None;
         if let Some(mut b) = self.bridge.take() {
@@ -277,7 +372,26 @@ impl Host {
                 }
                 self.rpc(cmd, q)
             }
+            "scope_zero_start" | "scope_zero_stop" => {
+                if self.round.is_some() {
+                    return Err("实验期间禁止实时调零".into());
+                }
+                self.stop_zero_live();
+                if cmd == "scope_zero_start" {
+                    let addr = q["addr"].as_str().unwrap_or("").trim().parse()
+                        .map_err(|_| "示波器地址格式无效")?;
+                    let channels = serde_json::from_value(q["scope_channels"].clone())
+                        .map_err(|e| e.to_string())?;
+                    let gains = serde_json::from_value(q["gain"].clone())
+                        .map_err(|e| e.to_string())?;
+                    let live = ScopeZeroLive::start(addr, channels, gains).map_err(|e| e.to_string())?;
+                    self.last_zero_emit = Instant::now();
+                    self.zero_live = Some(ZeroWorker::start(live));
+                }
+                Ok(json!({"ok": true}))
+            }
             "probe_scope" => {
+                self.stop_zero_live();
                 let addr_str = q["addr"]
                     .as_str()
                     .filter(|s| !s.trim().is_empty())
@@ -300,6 +414,7 @@ impl Host {
                 Ok(json!(true))
             }
             "start" => {
+                self.stop_zero_live();
                 let save_sg = q["save_sg"] == true;
                 let save_dyn = q["save_dyn"] == true;
                 let save_scope = q["save_scope"] == true;
@@ -343,7 +458,14 @@ impl Host {
                         serde_json::from_value(q["gain"].clone()).map_err(|e| e.to_string())?;
                     let mut s =
                         Scope::connect(addr, channels, gains).map_err(|e| e.to_string())?;
-                    s.arm().map_err(|e| e.to_string())?;
+                    self.scope_stage(json!({"stage":"arming","text":"示波器：正在配置通道并测静态零点…"}));
+                    let zeros = s.arm().map_err(|e| e.to_string())?;
+                    let summary = zeros.iter().map(|(ch, ma)| format!("CH{ch} {ma:+.1} mA"))
+                        .collect::<Vec<_>>().join(" / ");
+                    let warn = zeros.iter().any(|(_, ma)| ma.abs() > 200.);
+                    let hint = if warn { " · 零漂超过 200 mA，请检查探头调零" } else { "" };
+                    self.scope_stage(json!({"stage":"armed", "zeros":zeros, "warn":warn,
+                        "text": format!("示波器：静态零点 {summary}{hint}")}));
                     scope = Some(s);
                 }
 
@@ -402,6 +524,9 @@ impl Host {
                         self.notice = Some(msg.clone());
                         scope_error = Some(msg);
                         scope = None;
+                        self.scope_stage(json!({"stage":"error","text":"示波器：录波触发失败","warn":true}));
+                    } else {
+                        self.scope_stage(json!({"stage":"recording","text":"示波器：已触发录波 (20 s)"}));
                     }
                 }
                 if effective_save_dyn {
@@ -474,6 +599,7 @@ impl Host {
     }
 
     fn pump(&mut self, app: &tauri::AppHandle) -> Option<Round> {
+        self.pump_zero(app);
         if let Some(e) = self.notice.take() {
             let _ = app.emit("fault", e);
         }
@@ -541,7 +667,7 @@ impl Host {
                 {
                     let _ = app.emit(
                         "meter_live",
-                        json!({"torque": s.torque, "power": s.power, "shaft": s.rpm, "valid": true}),
+                        json!({"torque": s.torque, "valid": true}),
                     );
                 }
             }
@@ -575,8 +701,6 @@ impl Host {
                 {
                     p.torque = s.torque;
                     p.meter_valid = true;
-                    p.power = s.power;
-                    p.shaft = s.rpm;
                 }
             }
             next.push(p.clone());
@@ -645,8 +769,25 @@ impl Host {
                     errors.push(err);
                 }
                 if let Some(s) = &mut r.scope {
-                    if let Err(e) = s.capture(&dir) {
-                        errors.push(e.to_string())
+                    match s.capture(&dir, |text| {
+                        let stage = if text.contains("等待") { "waiting" } else { "reading" };
+                        self.scope_stage(json!({"stage":stage, "text":text}));
+                    }) {
+                        Ok(clips) => {
+                            let warnings = clips.iter().filter(|(_, ratio)| *ratio > 1e-5)
+                                .map(|(ch, ratio)| format!("CH{ch} {:.4}%", ratio * 100.))
+                                .collect::<Vec<_>>();
+                            if warnings.is_empty() {
+                                self.scope_stage(json!({"stage":"done", "text":"示波器：波形已保存", "clips":clips}));
+                            } else {
+                                self.scope_stage(json!({"stage":"clip_warn", "warn":true, "clips":clips,
+                                    "text":format!("示波器：检测到削顶 {} · data.mat 已保存", warnings.join(" / "))}));
+                            }
+                        }
+                        Err(e) => {
+                            self.scope_stage(json!({"stage":"error","text":format!("示波器：录波归档失败 · {e}"),"warn":true}));
+                            errors.push(e.to_string());
+                        }
                     }
                 }
             }
@@ -660,6 +801,74 @@ impl Host {
 }
 
 pub type Shared = Arc<Mutex<Host>>;
+
+#[cfg(test)]
+#[test]
+fn zero_session_handover() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        // Process only one connection at a time, like a single-client instrument.
+        let mut sessions = vec![];
+        for socket in listener.incoming().take(6) {
+            let mut stream = socket.unwrap();
+            let mut commands = vec![];
+            for line in BufReader::new(stream.try_clone().unwrap()).lines() {
+                let cmd = line.unwrap();
+                match cmd.as_str() {
+                    "*IDN?" => writeln!(stream, "R&S,RTM2054").unwrap(),
+                    "CHAN2:COUP?" => writeln!(stream, "DCL").unwrap(),
+                    "SYST:ERR?" => writeln!(stream, "0,OK").unwrap(),
+                    "MEAS1:RES? MEAN" => writeln!(stream, "0.0125").unwrap(),
+                    _ => {}
+                }
+                commands.push(cmd);
+            }
+            sessions.push(commands);
+        }
+        sessions
+    });
+    let mut host = Host::new();
+    let cfg = json!({"addr":addr,"scope_channels":[2],"gain":[100]});
+    let command = |h: &mut Host, name| h.command(name, cfg.clone(), PathBuf::new());
+    host.busy = true;
+    assert!(command(&mut host, "scope_zero_start").is_err());
+    assert!(command(&mut host, "scope_zero_stop").is_err());
+    host.busy = false;
+    command(&mut host, "scope_zero_start").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let result = host.zero_live.as_ref().unwrap().latest.lock().unwrap().take();
+        if let Some(values) = result {
+            assert_eq!(values.unwrap(), [(2, Some(12.5))]);
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    command(&mut host, "scope_zero_start").unwrap();
+    command(&mut host, "probe_scope").unwrap();
+    assert!(host.zero_live.is_none());
+    command(&mut host, "scope_zero_start").unwrap();
+    assert!(command(&mut host, "start").is_err()); // No TargetPC1 bridge.
+    assert!(host.zero_live.is_none());
+    command(&mut host, "scope_zero_start").unwrap();
+    command(&mut host, "scope_zero_stop").unwrap();
+    assert!(host.zero_live.is_none());
+    command(&mut host, "scope_zero_start").unwrap();
+    host.shutdown_all();
+    assert!(host.zero_live.is_none());
+    for (i, log) in server.join().unwrap().iter().enumerate() {
+        if i == 2 {
+            assert_eq!(log, &["*IDN?"]);
+        } else {
+            assert_eq!(log.last().unwrap(), "STOP");
+        }
+    }
+}
 
 #[cfg(test)]
 #[test]
@@ -682,7 +891,7 @@ fn live_bench_e2e_verify() {
     let mut host = Host::new();
 
     // 阶段 A：DYN-200 COM8 连续 5 轮开合压测（传感器上电时锁帧解码，总线静默时验证持续读取零错误 31）
-    let cfg = json!({"baud": 19200, "mode": 3, "td": 2, "sd": 1});
+    let cfg = json!({"baud": 19200, "mode": 3, "td": 2});
     for cycle in 1..=5 {
         host.command("meter", json!({"port": "COM8", "cfg": cfg}), tmp.clone())
             .unwrap_or_else(|e| panic!("DYN-200 cycle {cycle} open failed: {e}"));
@@ -696,15 +905,15 @@ fn live_bench_e2e_verify() {
                 }
                 if st.decoder.locked {
                     if let Some(s) = &st.latest {
-                        got = Some((s.torque, s.rpm, s.power));
+                        got = Some(s.torque);
                         break;
                     }
                 }
             }
             thread::sleep(Duration::from_millis(20));
         }
-        if let Some((tq, rpm, pwr)) = got {
-            println!("LIVE_DYN200_CYCLE_{cycle}=OK_LOCKED torque={tq:.2}Nm rpm={rpm:.1} power={pwr:.1}W");
+        if let Some(tq) = got {
+            println!("LIVE_DYN200_CYCLE_{cycle}=OK_LOCKED torque={tq:.2}Nm");
         } else {
             println!("LIVE_DYN200_CYCLE_{cycle}=OK_OPEN_ZERO_FAULT (RS485 bus silent)");
         }
@@ -829,7 +1038,7 @@ fn live_bench_full_run_verify() {
         .clone();
     println!("LIVE_RUN_DYN_PORT={dyn_port}");
 
-    let cfg = json!({"baud": 19200, "mode": 3, "td": 2, "sd": 1});
+    let cfg = json!({"baud": 19200, "mode": 3, "td": 2});
     host.command("meter", json!({"port": dyn_port, "cfg": cfg}), tmp.clone())
         .expect("DYN-200 open failed");
     let t_lock = Instant::now();
@@ -844,8 +1053,8 @@ fn live_bench_full_run_verify() {
                 dyn_locked = true;
                 if let Some(s) = &st.latest {
                     println!(
-                        "LIVE_RUN_DYN_LOCKED torque={:.2}Nm rpm={:.1} power={:.1}W",
-                        s.torque, s.rpm, s.power
+                        "LIVE_RUN_DYN_LOCKED torque={:.2}Nm",
+                        s.torque
                     );
                 }
                 break;
@@ -920,19 +1129,18 @@ fn live_bench_full_run_verify() {
                     }
                     if last_print.elapsed() >= Duration::from_secs(2) {
                         last_print = Instant::now();
-                        let (tq, sr) = host
+                        let tq = host
                             .meter
                             .as_ref()
                             .and_then(|m| m.state.lock().unwrap().latest.clone())
-                            .map(|s| (s.torque, s.rpm))
-                            .unwrap_or((f64::NAN, f64::NAN));
+                            .map(|s| s.torque)
+                            .unwrap_or(f64::NAN);
                         println!(
-                            "LIVE_RUN_TICK t={:.1}s exec_t={:?} n_meas={:.1}rpm dyn_tq={:.2}Nm dyn_rpm={:.1}rpm",
+                            "LIVE_RUN_TICK t={:.1}s exec_t={:?} n_meas={:.1}rpm dyn_tq={:.2}Nm",
                             t_run.elapsed().as_secs_f64(),
                             msg["exec_t"].as_f64(),
                             last_rpm,
-                            tq,
-                            sr
+                            tq
                         );
                     }
                 }
@@ -993,6 +1201,7 @@ fn live_bench_full_run_verify() {
 }
 
 pub fn start(host: Shared, app: tauri::AppHandle) {
+    host.lock().unwrap().app = Some(app.clone());
     thread::spawn(move || loop {
         thread::sleep(Duration::from_millis(5));
         let mut state = host.lock().unwrap();

@@ -207,6 +207,9 @@ while true
                         end
                     end
                     r.files = sg_scope_export(tg, model, q.dir);
+                case 'build_overview_cache'
+                    assertIdle();
+                    r.file = sg_make_overview_mat(q.dir_in, q.out_file);
                 case 'shutdown'
                     assertIdle(); emit(r); return
                 otherwise

@@ -17,6 +17,8 @@ pub struct Channel {
     pub zero_code: f64,
     pub mv_a: u32,
     pub points: usize,
+    pub zero_ma: f64,
+    pub clip_ratio: f64,
     #[serde(skip)]
     pub codes: Vec<u16>,
 }
@@ -49,6 +51,7 @@ pub struct Scope {
     trig_ch: usize,
     gains: Vec<u32>,
     zeros: Vec<f64>,
+    zero_ma: Vec<f64>,
     trigger: Option<Instant>,
 }
 impl Scope {
@@ -90,6 +93,7 @@ impl Scope {
         Ok(Self {
             io: BufReader::new(tcp),
             zeros: vec![0.; channels.len()],
+            zero_ma: vec![0.; channels.len()],
             channels,
             trig_ch,
             gains,
@@ -157,21 +161,26 @@ impl Scope {
         }
         Ok(())
     }
-    pub fn arm(&mut self) -> io::Result<()> {
+    fn verify_model(&mut self) -> io::Result<()> {
         if !self.query("*IDN?")?.contains("RTM2054") {
             return Err(invalid("示波器型号不符"));
         }
+        Ok(())
+    }
+    fn configure_channels(&mut self, recording: bool) -> io::Result<()> {
         for s in [
             "STOP",
             "*CLS",
             "TIM:ROLL:ENAB OFF",
             "ACQ:MODE RTIM",
             "CHAN:TYPE HRES",
-            "ACQ:WRAT MSAM",
-            "FORM UINT,16",
-            "FORM:BORD LSBF",
         ] {
             self.send(s)?;
+        }
+        if recording {
+            for cmd in ["ACQ:WRAT MSAM", "FORM UINT,16", "FORM:BORD LSBF"] {
+                self.send(cmd)?;
+            }
         }
         for ch in 1..=4 {
             if let Some(pos) = self.channels.iter().position(|&c| c == ch) {
@@ -192,7 +201,7 @@ impl Scope {
                 self.send(&format!("CHAN{ch}:ZOFF 0"))?;
             } else {
                 self.send(&format!("CHAN{ch}:STAT OFF"))?;
-                if ch == self.trig_ch {
+                if recording && ch == self.trig_ch {
                     self.send(&format!("PROB{ch}:SET:ATT:UNIT V"))?;
                     self.send(&format!("PROB{ch}:SET:ATT:MAN 1"))?;
                     self.send(&format!("CHAN{ch}:SCAL 5"))?;
@@ -200,6 +209,11 @@ impl Scope {
                 }
             }
         }
+        Ok(())
+    }
+    pub fn arm(&mut self) -> io::Result<Vec<(usize, f64)>> {
+        self.verify_model()?;
+        self.configure_channels(true)?;
         let first_ch = self.channels[0];
         for s in [
             "TIM:SCAL 0.01",
@@ -217,6 +231,9 @@ impl Scope {
         for (idx, ch) in active.into_iter().enumerate() {
             let a = self.block(ch)?;
             self.zeros[idx] = a.iter().map(|v| *v as f64).sum::<f64>() / a.len() as f64;
+            let yor = self.number(&format!("CHAN{ch}:DATA:YOR?"))?;
+            let yinc = self.number(&format!("CHAN{ch}:DATA:YINC?"))?;
+            self.zero_ma[idx] = (yor + self.zeros[idx] * yinc) * 1000.0;
         }
         let trig = self.trig_ch;
         for s in [
@@ -237,16 +254,30 @@ impl Scope {
         self.check()?;
         self.send("SING")?;
         std::thread::sleep(Duration::from_millis(2050));
-        Ok(())
+        Ok(self
+            .channels
+            .iter()
+            .copied()
+            .zip(self.zero_ma.iter().copied())
+            .collect())
     }
     pub fn fire(&mut self) -> io::Result<()> {
         self.send("*TRG")?;
         self.trigger = Some(Instant::now());
         Ok(())
     }
-    pub fn capture(&mut self, dir: &Path) -> io::Result<()> {
+    pub fn capture<F: FnMut(&str)>(
+        &mut self,
+        dir: &Path,
+        mut on_stage: F,
+    ) -> io::Result<Vec<(usize, f64)>> {
         if let Some(at) = self.trigger {
-            std::thread::sleep(Duration::from_millis(18100).saturating_sub(at.elapsed()))
+            // 2 s of the 20 s window precede *TRG.
+            let remaining = Duration::from_millis(18100).saturating_sub(at.elapsed());
+            if remaining > Duration::from_millis(500) {
+                on_stage("示波器：正在等待 20 s 录波窗口完成…");
+            }
+            std::thread::sleep(remaining);
         }
         self.query("*OPC?")?;
         self.send("STOP")?;
@@ -256,6 +287,7 @@ impl Scope {
         let mut list = Vec::new();
         let active = self.channels.clone();
         for (idx, id) in active.into_iter().enumerate() {
+            on_stage(&format!("示波器：正在读回 CH{id} 高频波形…"));
             let mut get = |k: &str| self.number(&format!("CHAN{id}:DATA:{k}?"));
             let (yor, yinc, xor, xinc) = (get("YOR")?, get("YINC")?, get("XOR")?, get("XINC")?);
             let codes = self.block(id)?;
@@ -268,13 +300,100 @@ impl Scope {
                 zero_code: self.zeros[idx],
                 mv_a: self.gains[idx],
                 points: codes.len(),
+                zero_ma: self.zero_ma[idx],
+                clip_ratio: clip_ratio(&codes),
                 codes,
             });
         }
         self.check()?;
-        write(dir, &list, false)
+        write(dir, &list, false)?;
+        Ok(list.iter().map(|c| (c.id, c.clip_ratio)).collect())
     }
 }
+
+fn clip_ratio(codes: &[u16]) -> f64 {
+    codes.iter().filter(|&&c| c < 64 || c > 65535 - 64).count() as f64 / codes.len().max(1) as f64
+}
+
+pub struct ScopeZeroLive {
+    scope: Scope,
+    stopped: bool,
+}
+
+impl ScopeZeroLive {
+    pub fn start(addr: SocketAddr, channels: Vec<usize>, gains: Vec<u32>) -> io::Result<Self> {
+        let mut scope = Scope::connect(addr, channels, gains)?;
+        scope
+            .io
+            .get_mut()
+            .set_read_timeout(Some(Duration::from_secs(2)))?;
+        // Only clean up a verified instrument, including on partial configuration failure.
+        scope.verify_model()?;
+        let mut live = Self {
+            scope,
+            stopped: false,
+        };
+        let s = &mut live.scope;
+        s.configure_channels(false)?;
+        let first = s.channels[0];
+        for cmd in [
+            "TIM:SCAL 0.01",
+            "TIM:REF 50",
+            "TRIG:A:TYPE EDGE",
+            &format!("TRIG:A:SOUR CH{first}"),
+            &format!("TRIG:A:LEV{first}:VAL 0"),
+            "TRIG:A:MODE AUTO",
+        ] {
+            s.send(cmd)?;
+        }
+        for slot in 1..=4 {
+            if let Some(&ch) = s.channels.get(slot - 1) {
+                s.send(&format!("MEAS{slot}:SOUR CH{ch}"))?;
+                s.send(&format!("MEAS{slot}:MAIN MEAN"))?;
+                s.send(&format!("MEAS{slot} ON"))?;
+            } else {
+                s.send(&format!("MEAS{slot} OFF"))?;
+            }
+        }
+        s.check()?;
+        s.send("RUN")?;
+        Ok(live)
+    }
+
+    pub fn read_means_ma(&mut self) -> io::Result<Vec<(usize, Option<f64>)>> {
+        let mut readings = Vec::new();
+        for idx in 0..self.scope.channels.len() {
+            let reply = self.scope.query(&format!("MEAS{}:RES? MEAN", idx + 1))?;
+            let ma = reply
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && v.abs() < 1e3)
+                .map(|v| v * 1000.0);
+            readings.push((self.scope.channels[idx], ma));
+        }
+        Ok(readings)
+    }
+
+    pub fn stop(mut self) {
+        self.cleanup();
+    }
+
+    fn cleanup(&mut self) {
+        if self.stopped {
+            return;
+        }
+        self.stopped = true;
+        let tcp = self.scope.io.get_mut();
+        let _ = tcp.set_write_timeout(Some(Duration::from_millis(250)));
+        let _ = tcp.write_all(b"MEAS1 OFF\nMEAS2 OFF\nMEAS3 OFF\nMEAS4 OFF\nSTOP\n");
+    }
+}
+impl Drop for ScopeZeroLive {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
+}
+
 #[test]
 fn tcp_5025_mat() {
     use std::net::TcpListener;
@@ -315,11 +434,28 @@ fn tcp_5025_mat() {
         log
     });
     let mut s = Scope::connect(addr, vec![2, 3, 4], vec![10, 100, 10]).unwrap();
-    s.arm().unwrap();
+    let zeros = s.arm().unwrap();
+    assert_eq!(
+        zeros[0],
+        (
+            2,
+            (1. + 10. + 256. * (0..256).sum::<u32>() as f64 * 16. / 4097.) * 1000.
+        )
+    );
     s.fire().unwrap();
     s.trigger = Some(Instant::now() - Duration::from_secs(20));
     let dir = crate::test_dir("rtm");
-    s.capture(&dir).unwrap();
+    let mut stages = Vec::new();
+    let clips = s
+        .capture(&dir, |text| stages.push(text.to_owned()))
+        .unwrap();
+    assert_eq!(stages.len(), 3);
+    assert!(stages[0].contains("CH2"));
+    let meta: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("meta.json")).unwrap()).unwrap();
+    assert_eq!(clips[0], (2, 17. / 4097.));
+    assert!((meta["channels"][0]["zero_ma"].as_f64().unwrap() - zeros[0].1).abs() < 1e-6);
+    assert!((meta["channels"][0]["clip_ratio"].as_f64().unwrap() - clips[0].1).abs() < 1e-12);
     drop(s);
     let log = srv.join().unwrap();
     for cmd in [
@@ -338,7 +474,89 @@ fn tcp_5025_mat() {
     ] {
         assert!(log.iter().any(|s| s == cmd), "missing SCPI command: {cmd}")
     }
-    assert!(!log.iter().any(|s| s.starts_with("CHAN") && s.ends_with(":COUP DC")));
+    assert!(!log
+        .iter()
+        .any(|s| s.starts_with("CHAN") && s.ends_with(":COUP DC")));
     fs::write(dir.join("commands.txt"), log.join("\n")).unwrap();
     println!("MAT: {}", dir.join("data.mat").display())
+}
+
+#[test]
+fn tcp_5025_live_zero_and_clip() {
+    assert_eq!(clip_ratio(&[0, 63, 64, 65471, 65472, 65535]), 4. / 6.);
+    assert_eq!(clip_ratio(&[]), 0.);
+    let sock = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = sock.local_addr().unwrap();
+    for (chs, gains) in [
+        (vec![], vec![]),
+        (vec![2, 2], vec![10, 10]),
+        (vec![5], vec![10]),
+        (vec![1, 2, 3, 4], vec![10; 4]),
+        (vec![3], vec![1]),
+        (vec![3], vec![]),
+    ] {
+        assert!(ScopeZeroLive::start(addr, chs, gains).is_err());
+    }
+    for explicit in [true, false] {
+        let listener = sock.try_clone().unwrap();
+        let srv = std::thread::spawn(move || {
+            let (tcp, _) = listener.accept().unwrap();
+            let mut w = tcp.try_clone().unwrap();
+            let mut cmds = vec![];
+            for line in BufReader::new(tcp).lines() {
+                let cmd = line.unwrap();
+                let reply = match cmd.as_str() {
+                    "*IDN?" => "R&S,RTM2054",
+                    "SYST:ERR?" => "0,OK",
+                    "CHAN4:COUP?" | "CHAN2:COUP?" | "CHAN3:COUP?" => "DCL",
+                    "MEAS1:RES? MEAN" => "9.91E+37",
+                    "MEAS2:RES? MEAN" => "-4.2E-3",
+                    "MEAS3:RES? MEAN" => "0.0031",
+                    _ => "",
+                };
+                if !reply.is_empty() {
+                    writeln!(w, "{reply}").unwrap();
+                }
+                cmds.push(cmd);
+            }
+            cmds
+        });
+        let mut live = ScopeZeroLive::start(addr, vec![4, 2, 3], vec![10, 100, 10]).unwrap();
+        let values = live.read_means_ma().unwrap();
+        assert_eq!(values[0], (4, None));
+        for (idx, ch, ma) in [(1, 2, -4.2), (2, 3, 3.1)] {
+            assert_eq!(values[idx].0, ch);
+            assert!((values[idx].1.unwrap() - ma).abs() < 1e-10);
+        }
+        if explicit {
+            live.stop();
+        } else {
+            drop(live);
+        }
+        let log = srv.join().unwrap();
+        for cmd in [
+            "CHAN1:STAT OFF",
+            "PROB4:SET:ATT:MAN 100",
+            "PROB2:SET:ATT:MAN 10",
+            "TRIG:A:SOUR CH4",
+            "TRIG:A:LEV4:VAL 0",
+            "MEAS1:SOUR CH4",
+            "MEAS2:SOUR CH2",
+            "MEAS3:MAIN MEAN",
+            "MEAS3 ON",
+            "MEAS4 OFF",
+            "RUN",
+        ] {
+            assert!(log.iter().any(|s| s == cmd), "missing {cmd}");
+        }
+        assert_eq!(
+            &log[log.len() - 5..],
+            ["MEAS1 OFF", "MEAS2 OFF", "MEAS3 OFF", "MEAS4 OFF", "STOP"]
+        );
+        fs::write(
+            crate::test_dir("live_zero").join(format!("explicit_{explicit}.txt")),
+            log.join("\n"),
+        )
+        .unwrap();
+    }
 }
