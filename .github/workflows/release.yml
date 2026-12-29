@@ -20,7 +20,54 @@ jobs:
           if ("v$v" -ne $env:GITHUB_REF_NAME) { throw "Version mismatch" }
       - name: Test
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml -- --skip ft_readonly
+      # A separate publisher may already have signed and uploaded the release.
+      - name: Select publishing mode
+        id: mode
+        shell: pwsh
+        env:
+          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          "sign=$env:HAS_KEY" >> $env:GITHUB_OUTPUT
+      - name: Verify externally published Windows update
+        if: steps.mode.outputs.sign != 'true'
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import json, os, subprocess, time
+          from urllib.parse import unquote, urlparse
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          def gh(*args):
+              return subprocess.check_output(["gh", *args], timeout=30)
+
+          for attempt in range(11):
+              try:
+                  release = json.loads(gh("release", "view", tag, "--json", "assets,isDraft"))
+                  assets = {a["name"] for a in release["assets"] if a["size"] > 0}
+                  if release["isDraft"] or "latest.json" not in assets:
+                      raise ValueError("Waiting for published latest.json")
+                  manifest = json.loads(gh("release", "download", tag, "-p", "latest.json", "-O", "-"))
+                  if manifest["version"].removeprefix("v") != tag[1:]:
+                      raise ValueError("Updater version mismatch")
+                  win = manifest["platforms"]["windows-x86_64"]
+                  url = urlparse(win["url"])
+                  path = unquote(url.path)
+                  name = path.rsplit("/", 1)[-1]
+                  if (url.scheme != "https" or url.hostname != "github.com"
+                          or path != f"/{repo}/releases/download/{tag}/{name}"
+                          or name not in assets or not name.lower().endswith(".exe")
+                          or not (win.get("signature") or "").strip()):
+                      raise ValueError("Missing installer, invalid URL or empty updater signature")
+                  print(f"External release {tag} contains {name} and updater metadata")
+                  break
+              except (subprocess.SubprocessError, KeyError, ValueError) as error:
+                  if attempt == 10:
+                      raise SystemExit(f"No CI signing key and external release incomplete: {error}")
+                  time.sleep(30)
       - uses: tauri-apps/tauri-action@v0
+        if: steps.mode.outputs.sign == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
